@@ -5,546 +5,906 @@ import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-# =========================================================
-# PAGE CONFIG
-# =========================================================
+# ============================================================
+# PAGE CONFIGURATION
+# ============================================================
 
 st.set_page_config(
-    page_title="India Economic Dashboard",
+    page_title="India Economic & Financial Dashboard",
     page_icon="🇮🇳",
     layout="wide"
 )
 
 st.title("🇮🇳 India Economic & Financial Dashboard")
 st.markdown(
-    "### Monitoring India's economy, financial markets, currencies and weather"
+    "Monitoring India's economy, financial markets, currencies and weather"
 )
 
 st.caption(
-    "Primary-source dashboard using official Indian government, "
-    "RBI, MoSPI and IMD sources."
+    "Historical macroeconomic data: World Bank | "
+    "USD/INR historical data: FRED | "
+    "Policy rates: RBI | Weather: Open-Meteo"
 )
 
-IST = ZoneInfo("Asia/Kolkata")
+# ============================================================
+# CONSTANTS
+# ============================================================
 
-# =========================================================
-# OFFICIAL SOURCES
-# =========================================================
+WB_BASE = "https://api.worldbank.org/v2/country/IND/indicator/"
+RBI_URL = "https://www.rbi.org.in/"
+FRED_USDINR_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv?id=DEXINUS"
 
-RBI_HOME = "https://www.rbi.org.in/"
-RBI_DBIE = "https://data.rbi.org.in/"
-MOSPI_HOME = "https://www.mospi.gov.in/"
-MOSPI_API = "https://api.mospi.gov.in/"
-IMD_HOME = "https://mausam.imd.gov.in/"
-IMD_API = "https://api.imd.gov.in/api/v1/"
+DELHI_LAT = 28.6139
+DELHI_LON = 77.2090
 
-# =========================================================
-# DATA RETRIEVAL
-# =========================================================
+# ============================================================
+# HELPER FUNCTIONS
+# ============================================================
 
-@st.cache_data(ttl=3600)
-def get_rbi_homepage():
-
-    response = requests.get(
-        RBI_HOME,
-        timeout=30,
-        headers={
-            "User-Agent": "Mozilla/5.0"
-        }
-    )
-
-    response.raise_for_status()
-
-    return response.text
+def safe_get(url, params=None, timeout=30):
+    try:
+        response = requests.get(
+            url,
+            params=params,
+            timeout=timeout,
+            headers={"User-Agent": "IndiaEconomicDashboard/1.0"}
+        )
+        response.raise_for_status()
+        return response
+    except Exception as e:
+        st.warning(f"Data connection issue: {e}")
+        return None
 
 
-@st.cache_data(ttl=1800)
-def get_imd_city_forecast():
+# ============================================================
+# WORLD BANK DATA
+# ============================================================
 
-    # Official IMD 7-day city forecast API
-    url = IMD_API + "cityforecast?id=42182"
+@st.cache_data(ttl=86400)
+def get_world_bank_data(indicator_code, indicator_name):
 
-    response = requests.get(
-        url,
-        timeout=30,
-        headers={
-            "User-Agent": "Mozilla/5.0"
-        }
-    )
+    url = WB_BASE + indicator_code
 
-    response.raise_for_status()
-
-    return response.json()
-
-
-@st.cache_data(ttl=1800)
-def get_imd_current_weather():
-
-    # Official IMD current weather endpoint
-    url = IMD_API + "current_wx"
-
-    response = requests.get(
-        url,
-        timeout=30,
-        headers={
-            "User-Agent": "Mozilla/5.0"
-        }
-    )
-
-    response.raise_for_status()
-
-    return response.json()
-
-
-# =========================================================
-# EXTRACT CURRENT RBI RATES
-# =========================================================
-
-def extract_rbi_value(text, pattern):
-
-    match = re.search(
-        pattern,
-        text,
-        flags=re.IGNORECASE
-    )
-
-    if match:
-        return match.group(1).strip()
-
-    return None
-
-
-def get_rbi_current_rates():
-
-    html = get_rbi_homepage()
-
-    # Remove tags and normalize whitespace
-    text = re.sub(
-        r"<[^>]+>",
-        " ",
-        html
-    )
-
-    text = re.sub(
-        r"\s+",
-        " ",
-        text
-    )
-
-    # RBI homepage labels are parsed from the official page.
-    rate_patterns = {
-        "Policy Repo Rate": (
-            r"Policy Repo Rate\s*[:|]?\s*([\d.]+)\s*%"
-        ),
-        "Standing Deposit Facility": (
-            r"Standing Deposit Facility Rate\s*[:|]?\s*([\d.]+)\s*%"
-        ),
-        "Marginal Standing Facility": (
-            r"Marginal Standing Facility Rate\s*[:|]?\s*([\d.]+)\s*%"
-        ),
-        "Bank Rate": (
-            r"Bank Rate\s*[:|]?\s*([\d.]+)\s*%"
-        ),
-        "Cash Reserve Ratio": (
-            r"CRR\s*[:|]?\s*([\d.]+)\s*%"
-        ),
-        "Statutory Liquidity Ratio": (
-            r"SLR\s*[:|]?\s*([\d.]+)\s*%"
-        ),
-        "INR per USD": (
-            r"INR\s*/\s*1\s*USD\s*[:|]?\s*([\d.]+)"
-        ),
-        "INR per EUR": (
-            r"INR\s*/\s*1\s*EUR\s*[:|]?\s*([\d.]+)"
-        ),
-        "INR per AED": (
-            r"INR\s*/\s*1\s*AED\s*[:|]?\s*([\d.]+)"
-        ),
+    params = {
+        "format": "json",
+        "per_page": 1000,
+        "date": "2000:2025"
     }
 
-    results = {}
+    response = safe_get(url, params=params)
 
-    for name, pattern in rate_patterns.items():
+    if response is None:
+        return pd.DataFrame()
 
-        results[name] = extract_rbi_value(
-            text,
-            pattern
+    try:
+        json_data = response.json()
+
+        if not isinstance(json_data, list) or len(json_data) < 2:
+            return pd.DataFrame()
+
+        observations = json_data[1]
+
+        if observations is None:
+            return pd.DataFrame()
+
+        records = []
+
+        for item in observations:
+            if item.get("value") is not None:
+                records.append({
+                    "Year": int(item["date"]),
+                    "Value": float(item["value"]),
+                    "Indicator": indicator_name
+                })
+
+        df = pd.DataFrame(records)
+
+        if not df.empty:
+            df = df.sort_values("Year").reset_index(drop=True)
+
+        return df
+
+    except Exception as e:
+        st.warning(f"Could not process {indicator_name}: {e}")
+        return pd.DataFrame()
+
+
+# ============================================================
+# RBI CURRENT POLICY RATES
+# ============================================================
+
+@st.cache_data(ttl=3600)
+def get_rbi_rates():
+
+    response = safe_get(RBI_URL)
+
+    if response is None:
+        return {}
+
+    html = response.text
+
+    patterns = {
+        "Policy Repo Rate": r"Policy Repo Rate.*?([\d.]+)\s*%",
+        "Standing Deposit Facility": r"Standing Deposit Facility.*?([\d.]+)\s*%",
+        "Marginal Standing Facility": r"Marginal Standing Facility.*?([\d.]+)\s*%",
+        "Bank Rate": r"Bank Rate.*?([\d.]+)\s*%",
+        "Cash Reserve Ratio": r"Cash Reserve Ratio.*?([\d.]+)\s*%",
+        "Statutory Liquidity Ratio": r"Statutory Liquidity Ratio.*?([\d.]+)\s*%"
+    }
+
+    rates = {}
+
+    for name, pattern in patterns.items():
+
+        match = re.search(
+            pattern,
+            html,
+            flags=re.IGNORECASE | re.DOTALL
         )
 
-    # Try to identify the date associated with current rates
-    date_match = re.search(
-        r"As at\s+[^)]{0,100}",
-        text,
-        flags=re.IGNORECASE
-    )
+        if match:
+            try:
+                rates[name] = float(match.group(1))
+            except:
+                pass
 
-    if date_match:
-        results["RBI observation date"] = date_match.group(0)
-    else:
-        results["RBI observation date"] = "Date not detected"
-
-    return results
+    return rates
 
 
-# =========================================================
-# SIDEBAR
-# =========================================================
+# ============================================================
+# HISTORICAL USD / INR
+# ============================================================
 
-st.sidebar.title("Dashboard Controls")
+@st.cache_data(ttl=86400)
+def get_usd_inr_history():
 
-if st.sidebar.button(
-    "🔄 Refresh official data",
-    use_container_width=True
-):
+    response = safe_get(FRED_USDINR_URL)
 
-    get_rbi_homepage.clear()
-    get_imd_city_forecast.clear()
-    get_imd_current_weather.clear()
+    if response is None:
+        return pd.DataFrame()
+
+    try:
+        df = pd.read_csv(
+            pd.io.common.StringIO(response.text)
+        )
+
+        if df.empty:
+            return pd.DataFrame()
+
+        date_column = df.columns[0]
+        value_column = df.columns[1]
+
+        df = df.rename(
+            columns={
+                date_column: "Date",
+                value_column: "INR per USD"
+            }
+        )
+
+        df["Date"] = pd.to_datetime(df["Date"], errors="coerce")
+        df["INR per USD"] = pd.to_numeric(
+            df["INR per USD"],
+            errors="coerce"
+        )
+
+        df = df.dropna().sort_values("Date")
+
+        return df
+
+    except Exception as e:
+        st.warning(f"USD/INR historical data unavailable: {e}")
+        return pd.DataFrame()
+
+
+# ============================================================
+# WEATHER DATA - OPEN METEO
+# ============================================================
+
+@st.cache_data(ttl=1800)
+def get_delhi_weather():
+
+    url = "https://api.open-meteo.com/v1/forecast"
+
+    params = {
+        "latitude": DELHI_LAT,
+        "longitude": DELHI_LON,
+        "current": (
+            "temperature_2m,relative_humidity_2m,"
+            "apparent_temperature,precipitation,wind_speed_10m"
+        ),
+        "daily": (
+            "temperature_2m_max,temperature_2m_min,"
+            "precipitation_sum,weather_code"
+        ),
+        "timezone": "Asia/Kolkata",
+        "forecast_days": 7
+    }
+
+    response = safe_get(url, params=params)
+
+    if response is None:
+        return None
+
+    try:
+        return response.json()
+
+    except Exception:
+        return None
+
+
+# ============================================================
+# DATA REFRESH CONTROL
+# ============================================================
+
+if st.sidebar.button("🔄 Refresh data"):
+
+    get_world_bank_data.clear()
+    get_rbi_rates.clear()
+    get_usd_inr_history.clear()
+    get_delhi_weather.clear()
+
+    st.cache_data.clear()
 
     st.rerun()
 
+
 st.sidebar.markdown("---")
+st.sidebar.subheader("Dashboard Coverage")
 
-st.sidebar.markdown("### Dashboard Coverage")
+st.sidebar.markdown("""
+🇮🇳 **India**
 
-st.sidebar.write("🇮🇳 India")
-st.sidebar.write("🏦 RBI — monetary policy and FX")
-st.sidebar.write("📊 MoSPI — statistics")
-st.sidebar.write("🌦️ IMD — weather")
-st.sidebar.write("💱 INR exchange rates")
+🏦 RBI — Monetary policy
+
+📈 World Bank — Economic indicators
+
+💱 FRED — Historical USD/INR
+
+🌦️ Open-Meteo — Weather
+""")
 
 st.sidebar.caption(
-    "Only official-source data are intended for this dashboard."
+    "Data sources and observation dates are displayed within each section."
 )
 
-# =========================================================
-# LAST REFRESH
-# =========================================================
 
-last_refresh = datetime.now(
-    IST
-).strftime(
-    "%d %B %Y | %I:%M:%S %p IST"
-)
-
-# =========================================================
-# SECTION A — RBI POLICY AND FINANCIAL INDICATORS
-# =========================================================
+# ============================================================
+# SECTION A — MONETARY POLICY
+# ============================================================
 
 st.header("A. Monetary Policy & Financial Conditions")
 
-st.caption(
-    "Source: Reserve Bank of India | Current rates retrieved from RBI website"
+st.caption("Source: Reserve Bank of India")
+
+rates = get_rbi_rates()
+
+if rates:
+
+    rate_columns = st.columns(3)
+
+    rate_names = list(rates.keys())
+
+    for i, name in enumerate(rate_names):
+
+        with rate_columns[i % 3]:
+
+            st.metric(
+                label=name,
+                value=f"{rates[name]:.2f}%"
+            )
+
+else:
+
+    st.warning(
+        "RBI rates could not be automatically detected. "
+        "Please verify current rates directly with RBI."
+    )
+
+st.markdown(
+    f"[Open Reserve Bank of India official website]({RBI_URL})"
 )
 
-try:
-
-    rbi_data = get_rbi_current_rates()
-
-    policy_columns = st.columns(3)
-
-    policy_metrics = [
-        "Policy Repo Rate",
-        "Standing Deposit Facility",
-        "Marginal Standing Facility",
-        "Bank Rate",
-        "Cash Reserve Ratio",
-        "Statutory Liquidity Ratio",
-    ]
-
-    for i, metric in enumerate(policy_metrics):
-
-        with policy_columns[i % 3]:
-
-            value = rbi_data.get(metric)
-
-            if value:
-
-                st.metric(
-                    metric,
-                    f"{value}%"
-                )
-
-            else:
-
-                st.metric(
-                    metric,
-                    "Not detected"
-                )
-
-    st.caption(
-        "Source: Reserve Bank of India — official homepage"
-    )
-
-    st.markdown(
-        "[Open RBI website](https://www.rbi.org.in/)"
-    )
-
-except Exception as e:
-
-    st.error(
-        "RBI data retrieval failed. "
-        "Please use the official RBI link below to verify the data."
-    )
-
-    st.exception(e)
-
-    rbi_data = {}
+st.info(
+    "These are current rates retrieved from the RBI website. "
+    "Historical policy-rate charts will be added in a later stage."
+)
 
 
-# =========================================================
+# ============================================================
 # SECTION B — CURRENCY MONITOR
-# =========================================================
+# ============================================================
 
 st.header("B. Indian Rupee Currency Monitor")
 
 st.info(
     "**Quotation convention:** INR per 1 unit of foreign currency. "
-    "For example, INR per USD = the number of Indian rupees "
+    "For example, INR per USD means the number of Indian rupees "
     "required to purchase one US dollar."
 )
 
-st.caption(
-    "Rates below are retrieved from the RBI official website "
-    "when its current-rate section is available."
-)
+st.subheader("Current currency reference rates")
 
 fx_columns = st.columns(4)
 
-fx_currencies = [
+fx_labels = [
     "INR per USD",
     "INR per EUR",
     "INR per AED",
-    "INR per KWD",
+    "INR per KWD"
 ]
 
-for i, currency in enumerate(fx_currencies):
+# Existing RBI homepage parser may contain current values.
+# If it detects them, show those values.
+fx_values = {
+    "INR per USD": None,
+    "INR per EUR": None,
+    "INR per AED": None,
+    "INR per KWD": None
+}
+
+# Try to parse current FX rates from RBI homepage
+@st.cache_data(ttl=3600)
+def get_rbi_fx():
+
+    response = safe_get(RBI_URL)
+
+    if response is None:
+        return {}
+
+    html = response.text
+
+    patterns = {
+        "INR per USD": r"USD.*?([\d.]+)",
+        "INR per EUR": r"EUR.*?([\d.]+)",
+        "INR per AED": r"AED.*?([\d.]+)"
+    }
+
+    result = {}
+
+    for currency, pattern in patterns.items():
+
+        matches = re.findall(
+            pattern,
+            html,
+            flags=re.IGNORECASE | re.DOTALL
+        )
+
+        if matches:
+            try:
+                result[currency] = float(matches[-1])
+            except:
+                pass
+
+    return result
+
+
+rbi_fx = get_rbi_fx()
+
+for currency in rbi_fx:
+    fx_values[currency] = rbi_fx[currency]
+
+for i, currency in enumerate(fx_labels):
 
     with fx_columns[i]:
 
-        value = rbi_data.get(currency)
+        value = fx_values.get(currency)
 
-        if value:
+        if value is not None:
 
             st.metric(
                 currency,
-                f"₹{float(value):,.4f}"
+                f"₹{value:,.4f}"
             )
 
         else:
 
             st.metric(
                 currency,
-                "Verify source"
+                "Not available"
             )
 
-            if currency == "INR per KWD":
+        if currency == "INR per KWD":
+            st.caption(
+                "KWD will be added after a suitable "
+                "historical/current source is verified."
+            )
 
-                st.caption(
-                    "KWD may require an official cross-rate calculation "
-                    "if RBI does not directly display it."
-                )
 
-st.markdown(
-    "[Verify exchange rates directly on RBI](https://www.rbi.org.in/)"
-)
+# ============================================================
+# USD/INR HISTORICAL CHART
+# ============================================================
+
+st.subheader("Historical USD/INR Exchange Rate")
+
+usd_inr = get_usd_inr_history()
+
+if not usd_inr.empty:
+
+    st.line_chart(
+        usd_inr.set_index("Date")["INR per USD"],
+        height=400
+    )
+
+    latest_fx = usd_inr.iloc[-1]
+
+    st.metric(
+        "Latest available USD/INR observation",
+        f"₹{latest_fx['INR per USD']:.4f}",
+        help="Historical series published through FRED"
+    )
+
+    st.caption(
+        f"Latest observation date: "
+        f"{latest_fx['Date'].strftime('%d %B %Y')}"
+    )
+
+    with st.expander("View USD/INR historical data"):
+
+        st.dataframe(
+            usd_inr,
+            use_container_width=True,
+            hide_index=True
+        )
+
+else:
+
+    st.warning(
+        "Historical USD/INR series could not be retrieved."
+    )
 
 st.caption(
-    "Important: Kuwaiti Dinar (KWD) will only be populated after "
-    "we implement and verify its official direct or cross-rate methodology."
+    "Historical USD/INR source: FRED. "
+    "This is not necessarily the RBI reference rate."
+)
+
+st.markdown(
+    "[View FRED USD/INR series](https://fred.stlouisfed.org/series/DEXINUS)"
 )
 
 
-# =========================================================
-# SECTION C — MO SPI INDICATORS
-# =========================================================
+# ============================================================
+# SECTION C — INFLATION
+# ============================================================
 
 st.header("C. Inflation & Economic Statistics")
 
-st.markdown(
-    """
-    This section will use the official **Ministry of Statistics and
-    Programme Implementation (MoSPI)** data sources.
-    """
+st.subheader("Consumer Price Inflation")
+
+cpi_df = get_world_bank_data(
+    "FP.CPI.TOTL.ZG",
+    "Consumer Price Inflation"
 )
 
-mospi_cols = st.columns(3)
+if not cpi_df.empty:
 
-with mospi_cols[0]:
+    latest_cpi = cpi_df.iloc[-1]
 
-    st.metric(
-        "Consumer Price Inflation",
-        "Historical series pending API integration"
+    col1, col2, col3 = st.columns(3)
+
+    col1.metric(
+        "Latest annual inflation",
+        f"{latest_cpi['Value']:.2f}%"
+    )
+
+    col2.metric(
+        "Observation year",
+        int(latest_cpi["Year"])
+    )
+
+    col3.metric(
+        "Historical observations",
+        len(cpi_df)
+    )
+
+    st.line_chart(
+        cpi_df.set_index("Year")["Value"],
+        height=350
     )
 
     st.caption(
-        "Source: MoSPI / National Statistical Office"
+        "Unit: Annual percentage change | "
+        "Frequency: Annual | "
+        f"Latest observation: {int(latest_cpi['Year'])}"
     )
 
-with mospi_cols[1]:
-
-    st.metric(
-        "GDP Growth",
-        "Historical series pending API integration"
-    )
-
-    st.caption(
-        "Source: MoSPI / National Accounts Statistics"
-    )
-
-with mospi_cols[2]:
-
-    st.metric(
-        "Industrial Production",
-        "Historical series pending API integration"
-    )
-
-    st.caption(
-        "Source: MoSPI / Index of Industrial Production"
-    )
-
-st.markdown(
-    f"[Open MoSPI official website]({MOSPI_HOME})"
-)
-
-st.markdown(
-    f"[Open MoSPI API platform]({MOSPI_API})"
-)
-
-st.warning(
-    "MoSPI API integration requires its documented authentication "
-    "process. We will implement this in the next development step "
-    "rather than using an unofficial substitute."
-)
-
-
-# =========================================================
-# SECTION D — IMD WEATHER
-# =========================================================
-
-st.header("D. Weather Monitor — New Delhi")
-
-st.caption(
-    "Official India Meteorological Department weather information"
-)
-
-try:
-
-    forecast_data = get_imd_city_forecast()
-
-    st.subheader("Official IMD 7-Day City Forecast")
-
-    if isinstance(forecast_data, list):
-
-        forecast_df = pd.DataFrame(
-            forecast_data
-        )
-
-    elif isinstance(forecast_data, dict):
-
-        if "data" in forecast_data:
-
-            forecast_df = pd.DataFrame(
-                forecast_data["data"]
-            )
-
-        else:
-
-            forecast_df = pd.DataFrame(
-                forecast_data
-            )
-
-    else:
-
-        forecast_df = pd.DataFrame()
-
-    if not forecast_df.empty:
+    with st.expander("View inflation historical data"):
 
         st.dataframe(
-            forecast_df,
-            use_container_width=True
+            cpi_df,
+            use_container_width=True,
+            hide_index=True
         )
 
-    else:
+else:
 
-        st.warning(
-            "IMD returned a response, but the forecast structure "
-            "requires further mapping."
-        )
+    st.error("Inflation data could not be retrieved.")
 
-except Exception as e:
 
-    st.warning(
-        "IMD forecast could not currently be retrieved automatically."
+# ============================================================
+# SECTION D — GDP GROWTH
+# ============================================================
+
+st.subheader("GDP Growth")
+
+gdp_df = get_world_bank_data(
+    "NY.GDP.MKTP.KD.ZG",
+    "GDP Growth"
+)
+
+if not gdp_df.empty:
+
+    latest_gdp = gdp_df.iloc[-1]
+
+    col1, col2, col3 = st.columns(3)
+
+    col1.metric(
+        "Latest GDP growth",
+        f"{latest_gdp['Value']:.2f}%"
+    )
+
+    col2.metric(
+        "Observation year",
+        int(latest_gdp["Year"])
+    )
+
+    col3.metric(
+        "Historical observations",
+        len(gdp_df)
+    )
+
+    st.line_chart(
+        gdp_df.set_index("Year")["Value"],
+        height=350
     )
 
     st.caption(
-        "The official source is linked below for manual verification."
+        "Unit: Annual percentage growth | "
+        "Frequency: Annual | "
+        f"Latest observation: {int(latest_gdp['Year'])}"
     )
 
-    st.text(str(e))
+    with st.expander("View GDP growth historical data"):
 
-st.markdown(
-    "[Open official IMD website](https://mausam.imd.gov.in/)"
+        st.dataframe(
+            gdp_df,
+            use_container_width=True,
+            hide_index=True
+        )
+
+else:
+
+    st.error("GDP growth data could not be retrieved.")
+
+
+# ============================================================
+# SECTION E — EXTERNAL SECTOR
+# ============================================================
+
+st.header("D. External Sector & Trade")
+
+# Exports
+exports_df = get_world_bank_data(
+    "NE.EXP.GNFS.CD",
+    "Exports of Goods and Services"
 )
 
-st.markdown(
-    "[Open IMD API reference](https://api.imd.gov.in/public/api_reference.html)"
+# Imports
+imports_df = get_world_bank_data(
+    "NE.IMP.GNFS.CD",
+    "Imports of Goods and Services"
 )
 
+# Forex reserves
+reserves_df = get_world_bank_data(
+    "FI.RES.TOTL.CD",
+    "Total Reserves Including Gold"
+)
 
-# =========================================================
-# SECTION E — OFFICIAL DATA SOURCES
-# =========================================================
+if not exports_df.empty and not imports_df.empty:
 
-st.header("E. Official Data Sources")
+    trade_df = pd.merge(
+        exports_df[["Year", "Value"]],
+        imports_df[["Year", "Value"]],
+        on="Year",
+        suffixes=("_Exports", "_Imports")
+    )
 
-sources = pd.DataFrame(
-    [
-        {
-            "Indicator": "Monetary policy rates",
-            "Official source": "Reserve Bank of India",
-            "Link": "https://www.rbi.org.in/",
-            "Frequency": "Policy changes"
-        },
-        {
-            "Indicator": "Exchange rates",
-            "Official source": "Reserve Bank of India",
-            "Link": "https://www.rbi.org.in/",
-            "Frequency": "Reference rates"
-        },
-        {
-            "Indicator": "Forex reserves",
-            "Official source": "RBI DBIE",
-            "Link": "https://data.rbi.org.in/",
-            "Frequency": "Weekly"
-        },
-        {
-            "Indicator": "CPI / inflation",
-            "Official source": "MoSPI / NSO",
-            "Link": "https://www.mospi.gov.in/",
-            "Frequency": "Monthly"
-        },
-        {
-            "Indicator": "GDP",
-            "Official source": "MoSPI",
-            "Link": "https://www.mospi.gov.in/",
-            "Frequency": "Quarterly / annual"
-        },
-        {
-            "Indicator": "Weather",
-            "Official source": "India Meteorological Department",
-            "Link": "https://mausam.imd.gov.in/",
-            "Frequency": "Current / forecast"
-        },
-        {
-            "Indicator": "Trade",
-            "Official source": "Ministry of Commerce and Industry",
-            "Link": "https://www.commerce.gov.in/",
-            "Frequency": "Monthly"
+    trade_df = trade_df.rename(
+        columns={
+            "Value_Exports": "Exports",
+            "Value_Imports": "Imports"
         }
+    )
+
+    trade_df["Trade Balance"] = (
+        trade_df["Exports"] - trade_df["Imports"]
+    )
+
+    trade_df = trade_df.sort_values("Year")
+
+    latest_trade = trade_df.iloc[-1]
+
+    col1, col2, col3 = st.columns(3)
+
+    col1.metric(
+        "Latest exports",
+        f"${latest_trade['Exports']/1e9:,.1f}B"
+    )
+
+    col2.metric(
+        "Latest imports",
+        f"${latest_trade['Imports']/1e9:,.1f}B"
+    )
+
+    col3.metric(
+        "Trade balance",
+        f"${latest_trade['Trade Balance']/1e9:,.1f}B"
+    )
+
+    st.subheader("Exports vs Imports")
+
+    trade_chart = trade_df.set_index("Year")[
+        ["Exports", "Imports"]
+    ] / 1e9
+
+    st.line_chart(
+        trade_chart,
+        height=350
+    )
+
+    st.caption(
+        "Unit: USD billions | "
+        "Frequency: Annual | "
+        "Source: World Bank"
+    )
+
+    st.subheader("Trade Balance")
+
+    st.line_chart(
+        trade_df.set_index("Year")["Trade Balance"] / 1e9,
+        height=300
+    )
+
+    with st.expander("View trade historical data"):
+
+        display_trade = trade_df.copy()
+
+        display_trade["Exports USD billions"] = (
+            display_trade["Exports"] / 1e9
+        )
+
+        display_trade["Imports USD billions"] = (
+            display_trade["Imports"] / 1e9
+        )
+
+        display_trade["Trade Balance USD billions"] = (
+            display_trade["Trade Balance"] / 1e9
+        )
+
+        st.dataframe(
+            display_trade[
+                [
+                    "Year",
+                    "Exports USD billions",
+                    "Imports USD billions",
+                    "Trade Balance USD billions"
+                ]
+            ],
+            use_container_width=True,
+            hide_index=True
+        )
+
+else:
+
+    st.warning(
+        "Trade historical data could not be retrieved."
+    )
+
+
+# ============================================================
+# FOREX RESERVES
+# ============================================================
+
+st.subheader("Foreign Exchange Reserves")
+
+if not reserves_df.empty:
+
+    latest_reserves = reserves_df.iloc[-1]
+
+    col1, col2 = st.columns(2)
+
+    col1.metric(
+        "Latest total reserves",
+        f"${latest_reserves['Value']/1e9:,.1f}B"
+    )
+
+    col2.metric(
+        "Observation year",
+        int(latest_reserves["Year"])
+    )
+
+    st.line_chart(
+        reserves_df.set_index("Year")["Value"] / 1e9,
+        height=350
+    )
+
+    st.caption(
+        "Unit: USD billions | "
+        "Frequency: Annual | "
+        "Source: World Bank"
+    )
+
+    with st.expander("View forex reserves historical data"):
+
+        reserves_display = reserves_df.copy()
+
+        reserves_display["Reserves USD billions"] = (
+            reserves_display["Value"] / 1e9
+        )
+
+        st.dataframe(
+            reserves_display[
+                ["Year", "Reserves USD billions"]
+            ],
+            use_container_width=True,
+            hide_index=True
+        )
+
+else:
+
+    st.warning("Forex reserves data could not be retrieved.")
+
+
+# ============================================================
+# SECTION E — WEATHER MONITOR
+# ============================================================
+
+st.header("E. Delhi Weather Monitor")
+
+weather = get_delhi_weather()
+
+if weather:
+
+    current = weather.get("current", {})
+    daily = weather.get("daily", {})
+
+    st.subheader("Current Weather Conditions")
+
+    weather_columns = st.columns(5)
+
+    current_metrics = [
+        ("Temperature", "temperature_2m", "°C"),
+        ("Feels Like", "apparent_temperature", "°C"),
+        ("Humidity", "relative_humidity_2m", "%"),
+        ("Precipitation", "precipitation", "mm"),
+        ("Wind Speed", "wind_speed_10m", "km/h")
     ]
-)
+
+    for i, (label, key, unit) in enumerate(current_metrics):
+
+        with weather_columns[i]:
+
+            value = current.get(key)
+
+            if value is not None:
+
+                st.metric(
+                    label,
+                    f"{value}{unit}"
+                )
+
+            else:
+
+                st.metric(
+                    label,
+                    "N/A"
+                )
+
+    st.subheader("7-Day Weather Forecast")
+
+    if daily and "time" in daily:
+
+        weather_forecast = pd.DataFrame({
+            "Date": daily["time"],
+            "Maximum Temperature (°C)": daily.get(
+                "temperature_2m_max", []
+            ),
+            "Minimum Temperature (°C)": daily.get(
+                "temperature_2m_min", []
+            ),
+            "Precipitation (mm)": daily.get(
+                "precipitation_sum", []
+            )
+        })
+
+        st.dataframe(
+            weather_forecast,
+            use_container_width=True,
+            hide_index=True
+        )
+
+        st.subheader("Forecast Temperature")
+
+        temperature_chart = weather_forecast.set_index("Date")[
+            [
+                "Maximum Temperature (°C)",
+                "Minimum Temperature (°C)"
+            ]
+        ]
+
+        st.line_chart(
+            temperature_chart,
+            height=350
+        )
+
+        st.subheader("Forecast Precipitation")
+
+        st.bar_chart(
+            weather_forecast.set_index("Date")[
+                "Precipitation (mm)"
+            ],
+            height=300
+        )
+
+else:
+
+    st.warning(
+        "Weather data could not be retrieved at this time."
+    )
+
+
+# ============================================================
+# SOURCE & METHODOLOGY
+# ============================================================
+
+st.header("F. Data Sources & Methodology")
+
+sources = pd.DataFrame({
+    "Indicator": [
+        "Monetary policy rates",
+        "CPI Inflation",
+        "GDP Growth",
+        "Exports",
+        "Imports",
+        "Trade Balance",
+        "Foreign Exchange Reserves",
+        "Historical USD/INR",
+        "Delhi Weather"
+    ],
+    "Source": [
+        "Reserve Bank of India",
+        "World Bank",
+        "World Bank",
+        "World Bank",
+        "World Bank",
+        "Calculated: Exports - Imports",
+        "World Bank",
+        "FRED",
+        "Open-Meteo"
+    ],
+    "Frequency": [
+        "Current published rates",
+        "Annual",
+        "Annual",
+        "Annual",
+        "Annual",
+        "Annual",
+        "Annual",
+        "Daily",
+        "Current + forecast"
+    ],
+    "Units": [
+        "%",
+        "Annual %",
+        "Annual %",
+        "USD",
+        "USD",
+        "USD",
+        "USD",
+        "INR per USD",
+        "°C / mm / km/h"
+    ]
+})
 
 st.dataframe(
     sources,
@@ -552,86 +912,39 @@ st.dataframe(
     hide_index=True
 )
 
+st.markdown("### Source links")
 
-# =========================================================
-# SECTION F — REFRESH AND VERIFICATION
-# =========================================================
+st.markdown("""
+- [Reserve Bank of India](https://www.rbi.org.in/)
+- [World Bank Indicators API](https://api.worldbank.org/)
+- [FRED USD/INR historical series](https://fred.stlouisfed.org/series/DEXINUS)
+- [Open-Meteo API](https://open-meteo.com/)
+""")
 
-st.header("F. Refresh & Verification")
+st.markdown("### Data interpretation")
 
-st.metric(
-    "Dashboard retrieval timestamp",
-    last_refresh
+st.markdown("""
+- World Bank macroeconomic indicators are **annual**, so the latest observation may lag the current year.
+- USD/INR historical values are sourced from FRED and may differ from RBI reference rates.
+- Trade balance is calculated as exports minus imports.
+- Weather is current and forecast data, not an economic time-series indicator.
+- The dashboard refresh time is separate from each dataset's latest observation date.
+""")
+
+# ============================================================
+# REFRESH TIMESTAMP
+# ============================================================
+
+now = datetime.now(ZoneInfo("Asia/Kolkata"))
+
+st.divider()
+
+st.caption(
+    f"Dashboard page generated: "
+    f"{now.strftime('%d %B %Y, %I:%M:%S %p IST')}"
 )
 
 st.caption(
-    "This records when the dashboard page was retrieved/refreshed. "
-    "It is distinct from the observation date of individual indicators."
-)
-
-st.markdown(
-    """
-    ### Verification approach
-
-    Before submission, we will verify at least one value from each
-    dataset against its original official source:
-
-    - RBI policy rate
-    - RBI exchange rate
-    - MoSPI CPI
-    - MoSPI GDP
-    - IMD weather observation or forecast
-
-    We will capture screenshots showing the official source and
-    corresponding dashboard value.
-    """
-)
-
-with st.expander("Methodology and limitations"):
-
-    st.markdown(
-        """
-        **Official-source policy**
-
-        Primary data are intended to come from RBI, MoSPI, Ministry
-        of Commerce and India Meteorological Department.
-
-        **Currency quotation**
-
-        Exchange rates are presented as INR per 1 foreign currency unit.
-
-        **Kuwaiti Dinar**
-
-        If RBI does not provide a direct KWD quote, the cross-rate
-        will be calculated using official source rates. The formula
-        and source dates will be disclosed.
-
-        **Observation dates**
-
-        Latest observation dates may differ by series because each
-        official institution publishes data on its own schedule.
-
-        **Refresh timestamp**
-
-        The refresh timestamp shows when the application retrieved
-        information. It is not necessarily the latest observation date.
-
-        **Data limitations**
-
-        Official portals may use authentication, downloads, different
-        formats or anti-automation controls. A data series will not
-        be replaced by unofficial data without explicit disclosure.
-        """
-    )
-
-
-# =========================================================
-# FOOTER
-# =========================================================
-
-st.markdown("---")
-
-st.caption(
-    "India Economic & Financial Dashboard | "
-    "Official-source-first data architecture | Built with Streamlit"
+    "Historical datasets may have different latest observation dates. "
+    "Please check the dates displayed under each indicator."
 )
