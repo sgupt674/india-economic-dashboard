@@ -1304,16 +1304,14 @@ st.caption(
     "Part 2 · India Economic Dashboard · International Finance Project"
 )
 # =========================================================
-# PART 3 - INDIA PUBLIC FINANCES
-# CGA OFFICIAL MONTHLY ACCOUNTS - FIXED VERSION
+# PART 3 — INDIA: PUBLIC FINANCES & FISCAL POSITION
+# REPLACE THE PREVIOUS PART 3 COMPLETELY
 # =========================================================
 
 import streamlit as st
 import pandas as pd
 import requests
 import plotly.graph_objects as go
-from bs4 import BeautifulSoup
-import re
 from datetime import datetime
 
 st.markdown("---")
@@ -1325,696 +1323,478 @@ st.caption(
     "Ministry of Finance, Government of India"
 )
 
-# ---------------------------------------------------------
-# CONFIGURATION
-# ---------------------------------------------------------
+# -----------------------------
+# FINANCIAL YEAR + MONTH
+# -----------------------------
 
-CGA_BASE = "https://cga.nic.in/writereaddata/MonthAccount/"
-
-CGA_MONTHS = [
-    ("April", 4),
-    ("May", 5),
-    ("June", 6),
-    ("July", 7),
-    ("August", 8),
-    ("September", 9),
-    ("October", 10),
-    ("November", 11),
-    ("December", 12),
-    ("January", 1),
-    ("February", 2),
-    ("March", 3)
+fy_options = [
+    f"{y}-{str(y+1)[-2:]}"
+    for y in range(2015, 2027)
 ]
 
-CGA_METRICS = {
-    "Revenue Receipts": [
-        "REVENUE RECEIPTS"
-    ],
-    "Total Expenditure": [
-        "TOTAL EXPENDITURE"
-    ],
-    "Fiscal Deficit": [
-        "FISCAL DEFICIT"
-    ],
-    "Capital Expenditure": [
-        "CAPITAL EXPENDITURE"
-    ]
-}
-
-CGA_FY_OPTIONS = [
-    f"{year}-{str(year + 1)[-2:]}"
-    for year in range(2015, 2027)
-]
-
-# ---------------------------------------------------------
-# FINANCIAL YEAR SELECTOR
-# ---------------------------------------------------------
-
-st.markdown("### Select financial year")
-
-selected_cga_fy = st.selectbox(
+selected_fy = st.selectbox(
     "Financial year",
-    CGA_FY_OPTIONS,
-    index=len(CGA_FY_OPTIONS) - 2,
-    key="cga_part3_fy_fixed"
+    fy_options,
+    index=len(fy_options)-1,
+    key="p3_fy"
 )
 
-# ---------------------------------------------------------
-# REFRESH BUTTON
-# ---------------------------------------------------------
+month_options = [
+    "April", "May", "June", "July",
+    "August", "September", "October",
+    "November", "December", "January",
+    "February", "March"
+]
 
-refresh_col, _ = st.columns([1, 4])
+selected_month = st.selectbox(
+    "Month",
+    month_options,
+    index=7,
+    key="p3_month"
+)
 
-with refresh_col:
-    refresh_cga = st.button(
-        "🔄 Refresh CGA data",
-        key="cga_part3_refresh_fixed"
-    )
+refresh_cga = st.button(
+    "🔄 Refresh CGA data",
+    key="p3_refresh"
+)
 
 if refresh_cga:
     st.cache_data.clear()
     st.rerun()
 
-# ---------------------------------------------------------
-# HELPERS
-# ---------------------------------------------------------
 
-def cga_get_years(fy):
-    start_year = int(fy[:4])
-    end_year = start_year + 1
-    return start_year, end_year
+# -----------------------------
+# URL BUILDER
+# -----------------------------
 
+def cga_get_report_url(financial_year, month):
 
-def cga_get_report_code(fy):
-    start_year, end_year = cga_get_years(fy)
-    return f"{str(start_year)[-2:]}{str(end_year)[-2:]}"
-
-
-def cga_get_month_url(fy, month_number):
-    start_year, end_year = cga_get_years(fy)
-
-    calendar_year = (
-        start_year
-        if month_number >= 4
-        else end_year
+    start_year = int(
+        financial_year.split("-")[0]
     )
 
-    folder = f"{month_number}{calendar_year}"
-    report_code = cga_get_report_code(fy)
-
-    filename = f"DTL1{report_code}.HTM"
-
-    return f"{CGA_BASE}{folder}/{filename}"
-
-
-def cga_normalize(text):
-    text = str(text)
-    text = text.replace("\xa0", " ")
-    text = text.replace(",", "")
-    text = text.replace("₹", "")
-    text = re.sub(r"\s+", " ", text)
-    return text.strip()
-
-
-def cga_extract_numeric_values(row):
-    values = []
-
-    for cell in row:
-        text = cga_normalize(cell)
-
-        if text.lower() in [
-            "",
-            "nan",
-            "none",
-            "null"
-        ]:
-            continue
-
-        try:
-            values.append(float(text))
-        except ValueError:
-            continue
-
-    return values
-
-
-# ---------------------------------------------------------
-# PARSE ONE CGA REPORT
-# ---------------------------------------------------------
-
-def cga_parse_report(html, month_name):
-
-    soup = BeautifulSoup(
-        html,
-        "html.parser"
+    month_number = (
+        month_options.index(month) + 1
     )
 
-    tables = soup.find_all("table")
+    if month_number >= 4:
 
-    results = {}
+        calendar_year = start_year
 
-    page_text = soup.get_text(
-        " ",
-        strip=True
+    else:
+
+        calendar_year = start_year + 1
+
+    month_folder = (
+        f"{month_number:02d}"
+        f"{calendar_year}"
     )
 
-    # Convert page text into normalized searchable text
-    page_text = cga_normalize(
-        page_text
-    ).upper()
-
-    # -----------------------------------------------------
-    # EXTRACT TABLES
-    # -----------------------------------------------------
-
-    for table in tables:
-
-        table_text = cga_normalize(
-            table.get_text(" ", strip=True)
-        ).upper()
-
-        if not table_text:
-            continue
-
-        # Find context immediately before the table.
-        # This identifies the indicator heading.
-        preceding_text = ""
-
-        previous_element = table.find_previous(
-            ["h1", "h2", "h3", "h4", "p", "div"]
-        )
-
-        if previous_element:
-            preceding_text = cga_normalize(
-                previous_element.get_text(" ", strip=True)
-            ).upper()
-
-        # Search table and nearby context
-        searchable_text = (
-            preceding_text
-            + " "
-            + table_text
-        )
-
-        try:
-            df_table = pd.read_html(
-                str(table)
-            )[0]
-
-        except Exception:
-            continue
-
-        # -------------------------------------------------
-        # MATCH MONTH ROW
-        # -------------------------------------------------
-
-        month_found = False
-
-        for _, row in df_table.iterrows():
-
-            row_values = [
-                cga_normalize(value)
-                for value in row.tolist()
-            ]
-
-            row_text = " ".join(
-                row_values
-            ).upper()
-
-            month_pattern = (
-                r"\b"
-                + re.escape(month_name.upper())
-                + r"\b"
-            )
-
-            if not re.search(
-                month_pattern,
-                row_text
-            ):
-                continue
-
-            month_found = True
-
-            numeric_values = (
-                cga_extract_numeric_values(
-                    row_values
-                )
-            )
-
-            # Expected table structure:
-            # Month | Current FY monthly | Current FY YTD |
-            # Prior FY monthly | Prior FY YTD
-            #
-            # The second numeric value is current FY YTD.
-            if len(numeric_values) >= 2:
-
-                current_ytd = (
-                    numeric_values[1]
-                )
-
-            elif len(numeric_values) == 1:
-
-                current_ytd = (
-                    numeric_values[0]
-                )
-
-            else:
-
-                current_ytd = None
-
-
-            # -------------------------------------------------
-            # IDENTIFY INDICATOR
-            # -------------------------------------------------
-
-            for metric_name, keywords in CGA_METRICS.items():
-
-                if any(
-                    keyword in searchable_text
-                    for keyword in keywords
-                ):
-
-                    if current_ytd is not None:
-
-                        results[
-                            metric_name
-                        ] = current_ytd
-
-            break
-
-    return results
-
-
-# ---------------------------------------------------------
-# FETCH REPORT FOR A MONTH
-# ---------------------------------------------------------
-
-@st.cache_data(ttl=21600)
-def cga_fetch_month(fy, month_name, month_number):
-
-    url = cga_get_month_url(
-        fy,
-        month_number
+    fy_code = (
+        str(start_year)[-2:]
+        + str(start_year + 1)[-2:]
     )
 
-    headers = {
-        "User-Agent": (
-            "Mozilla/5.0 "
-            "(compatible; IndiaEconomicDashboard/1.0)"
-        )
-    }
+    url = (
+        "https://cga.nic.in/writereaddata/MonthAccount/"
+        + month_folder
+        + "/DATA"
+        + fy_code
+        + ".htm"
+    )
+
+    return url
+
+
+# -----------------------------
+# DATA RETRIEVAL
+# -----------------------------
+
+@st.cache_data(ttl=3600)
+def cga_fetch_month(financial_year, month):
+
+    report_url = cga_get_report_url(
+        financial_year,
+        month
+    )
 
     try:
 
         response = requests.get(
-            url,
-            headers=headers,
-            timeout=30
+            report_url,
+            timeout=15,
+            headers={
+                "User-Agent": "Mozilla/5.0"
+            }
         )
 
         response.raise_for_status()
 
-        parsed = cga_parse_report(
-            response.text,
-            month_name
+        tables = pd.read_html(
+            response.text
         )
 
-        return parsed, url, None
+        if not tables:
 
-    except Exception as error:
+            return (
+                pd.DataFrame(),
+                report_url,
+                "No tables found in the CGA report."
+            )
 
-        return {}, url, str(error)
+        extracted_rows = []
 
+        for table in tables:
 
-# ---------------------------------------------------------
-# FETCH SELECTED FINANCIAL YEAR
-# ---------------------------------------------------------
+            table = table.fillna("")
 
-@st.cache_data(ttl=21600)
-def cga_fetch_fy(fy):
+            for _, row in table.iterrows():
 
-    records = []
-    errors = []
+                row_values = [
+                    str(x).strip()
+                    for x in row.values
+                ]
 
-    start_year, end_year = cga_get_years(
-        fy
-    )
+                row_text = " ".join(
+                    row_values
+                ).lower()
 
-    for month_name, month_number in CGA_MONTHS:
+                # Relevant fiscal indicators
+                if not any(
+                    keyword in row_text
+                    for keyword in [
+                        "revenue receipts",
+                        "tax revenue",
+                        "non-tax revenue",
+                        "revenue expenditure",
+                        "capital expenditure",
+                        "total expenditure",
+                        "fiscal deficit",
+                        "revenue deficit",
+                        "primary deficit",
+                        "interest payments"
+                    ]
+                ):
+                    continue
 
-        calendar_year = (
-            start_year
-            if month_number >= 4
-            else end_year
+                numeric_values = []
+
+                for value in row_values:
+
+                    cleaned = (
+                        value.replace(",", "")
+                        .replace("%", "")
+                        .replace("₹", "")
+                        .strip()
+                    )
+
+                    try:
+
+                        numeric_values.append(
+                            float(cleaned)
+                        )
+
+                    except:
+
+                        continue
+
+                if len(numeric_values) >= 2:
+
+                    extracted_rows.append({
+                        "Indicator": row_values[0],
+                        "Values": numeric_values,
+                        "Raw row": row_values
+                    })
+
+        if not extracted_rows:
+
+            return (
+                pd.DataFrame(),
+                report_url,
+                "The CGA page loaded, but indicator rows "
+                "could not be identified."
+            )
+
+        # Select the cumulative actual value.
+        # CGA table layout generally places:
+        # Budget estimate -> Actuals -> % of BE -> Previous year %
+        results = []
+
+        for item in extracted_rows:
+
+            values = item["Values"]
+
+            actual_value = (
+                values[1]
+                if len(values) >= 2
+                else None
+            )
+
+            if actual_value is not None:
+
+                results.append({
+                    "Indicator": item["Indicator"],
+                    "Cumulative actual (₹ crore)": actual_value
+                })
+
+        df = pd.DataFrame(
+            results
         )
 
-        date = pd.Timestamp(
-            year=calendar_year,
-            month=month_number,
-            day=1
+        return (
+            df,
+            report_url,
+            None
         )
 
-        month_data, source_url, error = (
-            cga_fetch_month(
-                fy,
-                month_name,
-                month_number
-            )
+    except requests.exceptions.Timeout:
+
+        return (
+            pd.DataFrame(),
+            report_url,
+            "CGA timed out while responding. "
+            "Please try refreshing later."
         )
 
-        record = {
-            "Financial Year": fy,
-            "Month": month_name,
-            "Date": date,
-            "Source URL": source_url
-        }
+    except Exception as e:
 
-        for metric in CGA_METRICS:
-
-            record[metric] = (
-                month_data.get(
-                    metric,
-                    None
-                )
-            )
-
-        # Only count actual extracted observations
-        if any(
-            pd.notna(record.get(metric))
-            for metric in CGA_METRICS
-        ):
-
-            records.append(
-                record
-            )
-
-        else:
-
-            errors.append(
-                f"{month_name}: "
-                "No indicator values extracted"
-            )
-
-    df = pd.DataFrame(
-        records
-    )
-
-    if not df.empty:
-
-        df = df.sort_values(
-            "Date"
-        ).reset_index(drop=True)
-
-    return df, errors
+        return (
+            pd.DataFrame(),
+            report_url,
+            str(e)
+        )
 
 
-# ---------------------------------------------------------
-# LOAD DATA
-# ---------------------------------------------------------
+# -----------------------------
+# LOAD ONLY THE SELECTED REPORT
+# -----------------------------
 
 with st.spinner(
-    f"Loading official CGA reports for {selected_cga_fy}..."
+    f"Loading CGA report for {selected_month} {selected_fy}..."
 ):
 
-    cga_df, cga_errors = cga_fetch_fy(
-        selected_cga_fy
+    cga_df, cga_url, cga_error = (
+        cga_fetch_month(
+            selected_fy,
+            selected_month
+        )
     )
 
 
-# ---------------------------------------------------------
-# DATA STATUS
-# ---------------------------------------------------------
+# -----------------------------
+# STATUS
+# -----------------------------
 
-if not cga_df.empty:
+if cga_error:
 
-    total_observations = sum(
-        cga_df[metric].notna().sum()
-        for metric in CGA_METRICS
+    st.error(
+        "Data retrieval failed: "
+        + cga_error
     )
 
-    st.success(
-        f"Data retrieval completed. "
-        f"{len(cga_df)} month(s) with data retrieved; "
-        f"{total_observations} actual indicator observations."
-    )
-
-    latest_date = cga_df["Date"].max()
-
-    st.caption(
-        f"Latest observation retrieved: "
-        f"{latest_date.strftime('%B %Y')}"
+    st.markdown(
+        f"[Open official CGA report]({cga_url})"
     )
 
 else:
 
-    st.error(
-        "No actual observations could be extracted. "
-        "The dashboard will not display fabricated values."
-    )
-
-
-if cga_errors:
-
-    with st.expander(
-        "Months with missing data or extraction errors"
-    ):
-
-        for error in cga_errors:
-            st.write("•", error)
-
-
-# ---------------------------------------------------------
-# CHART FUNCTION
-# ---------------------------------------------------------
-
-def cga_draw_chart(metric):
-
-    st.markdown(
-        f"### {metric}"
+    st.success(
+        f"CGA report retrieved for "
+        f"{selected_month} {selected_fy}."
     )
 
     st.caption(
-        "₹ crore · cumulative from April"
-    )
-
-    if cga_df.empty:
-
-        st.warning(
-            "No data available."
-        )
-
-        return
-
-    chart_df = cga_df[
-        ["Date", "Month", metric]
-    ].dropna(
-        subset=[metric]
-    )
-
-    if chart_df.empty:
-
-        st.warning(
-            "No observations found for this indicator."
-        )
-
-        return
-
-    fig = go.Figure()
-
-    fig.add_trace(
-        go.Scatter(
-            x=chart_df["Month"],
-            y=chart_df[metric],
-            mode="lines+markers",
-            line=dict(
-                color="#4A83D8",
-                width=2
-            ),
-            marker=dict(
-                size=4
-            ),
-            hovertemplate=(
-                "%{x}<br>"
-                "₹%{y:,.0f} crore"
-                "<extra></extra>"
-            )
-        )
-    )
-
-    fig.update_layout(
-        height=250,
-        margin=dict(
-            l=45,
-            r=10,
-            t=10,
-            b=35
-        ),
-        plot_bgcolor="white",
-        paper_bgcolor="white",
-        showlegend=False,
-        font=dict(
-            family="Arial",
-            size=10,
-            color="#555555"
-        ),
-        xaxis=dict(
-            showgrid=False,
-            linecolor="#CCCCCC",
-            categoryorder="array",
-            categoryarray=[
-                month
-                for month, _ in CGA_MONTHS
-            ]
-        ),
-        yaxis=dict(
-            showgrid=True,
-            gridcolor="#D9D9D9",
-            tickformat=","
-        )
-    )
-
-    st.plotly_chart(
-        fig,
-        use_container_width=True,
-        config={
-            "displayModeBar": False
-        }
-    )
-
-    latest = chart_df.iloc[-1]
-
-    st.markdown(
-        f"**₹{latest[metric]:,.0f} crore · "
-        f"{latest['Month']}**"
-    )
-
-    st.caption(
-        "Source: Controller General of Accounts, "
-        "Government of India"
+        "The data represent cumulative actuals "
+        "from April up to the selected month."
     )
 
 
-# ---------------------------------------------------------
-# DASHBOARD GRID
-# ---------------------------------------------------------
+# -----------------------------
+# INDICATOR MATCHING
+# -----------------------------
+
+def cga_find_value(
+    dataframe,
+    keywords
+):
+
+    if dataframe.empty:
+        return None
+
+    for _, row in dataframe.iterrows():
+
+        label = str(
+            row["Indicator"]
+        ).lower()
+
+        if any(
+            keyword in label
+            for keyword in keywords
+        ):
+
+            try:
+
+                return float(
+                    row[
+                        "Cumulative actual (₹ crore)"
+                    ]
+                )
+
+            except:
+
+                return None
+
+    return None
+
+
+# -----------------------------
+# METRIC CARDS
+# -----------------------------
 
 if not cga_df.empty:
 
-    col1, col2 = st.columns(
-        2,
-        gap="large"
+    cga_metrics = {
+        "Revenue receipts": [
+            "revenue receipts"
+        ],
+
+        "Total expenditure": [
+            "total expenditure"
+        ],
+
+        "Fiscal deficit": [
+            "fiscal deficit"
+        ],
+
+        "Capital expenditure": [
+            "capital expenditure"
+        ],
+
+        "Revenue deficit": [
+            "revenue deficit"
+        ],
+
+        "Interest payments": [
+            "interest payments"
+        ]
+    }
+
+    cga_col1, cga_col2, cga_col3 = (
+        st.columns(3)
     )
 
-    with col1:
-        cga_draw_chart(
-            "Revenue Receipts"
-        )
-
-    with col2:
-        cga_draw_chart(
-            "Total Expenditure"
-        )
-
-    col3, col4 = st.columns(
-        2,
-        gap="large"
+    cga_col4, cga_col5, cga_col6 = (
+        st.columns(3)
     )
 
-    with col3:
-        cga_draw_chart(
-            "Fiscal Deficit"
+    cga_cols = [
+        cga_col1,
+        cga_col2,
+        cga_col3,
+        cga_col4,
+        cga_col5,
+        cga_col6
+    ]
+
+    for index, (
+        metric,
+        keywords
+    ) in enumerate(
+        cga_metrics.items()
+    ):
+
+        value = cga_find_value(
+            cga_df,
+            keywords
         )
 
-    with col4:
-        cga_draw_chart(
-            "Capital Expenditure"
-        )
+        with cga_cols[index]:
+
+            if value is not None:
+
+                st.metric(
+                    metric,
+                    f"₹ {value:,.0f} crore"
+                )
+
+            else:
+
+                st.metric(
+                    metric,
+                    "Not found"
+                )
 
 
-# ---------------------------------------------------------
-# HISTORICAL DATA TABLE
-# ---------------------------------------------------------
+# -----------------------------
+# RAW OFFICIAL DATA TABLE
+# -----------------------------
 
 st.markdown("---")
 
 st.markdown(
-    "### Historical monthly data"
+    "### Retrieved CGA data"
 )
 
 if not cga_df.empty:
 
-    display_df = cga_df[
-        [
-            "Date",
-            "Financial Year",
-            "Month",
-            "Revenue Receipts",
-            "Total Expenditure",
-            "Fiscal Deficit",
-            "Capital Expenditure"
-        ]
-    ].copy()
-
-    display_df = display_df.sort_values(
-        "Date",
-        ascending=False
-    )
-
     st.dataframe(
-        display_df,
+        cga_df,
         use_container_width=True,
         hide_index=True
     )
 
     st.download_button(
-        "📥 Download CGA data as CSV",
-        data=display_df.to_csv(
+        "📥 Download CGA data",
+        data=cga_df.to_csv(
             index=False
         ),
         file_name=(
-            f"India_CGA_{selected_cga_fy}.csv"
+            f"India_CGA_{selected_fy}_"
+            f"{selected_month}.csv"
         ),
         mime="text/csv",
-        key="cga_part3_download_fixed"
+        key="p3_download"
+    )
+
+else:
+
+    st.info(
+        "No data table is available because "
+        "the report could not be retrieved."
     )
 
 
-# ---------------------------------------------------------
-# METHODOLOGY AND SOURCES
-# ---------------------------------------------------------
+# -----------------------------
+# SOURCE / VALIDATION
+# -----------------------------
 
 st.markdown("---")
 
 st.markdown(
-    "### Data definitions and methodology"
+    "### Source and methodology"
 )
 
-st.markdown("""
-- **Revenue receipts:** Government revenue receipts.
-- **Total expenditure:** Union Government expenditure.
-- **Fiscal deficit:** The CGA's reported fiscal deficit.
-- **Capital expenditure:** Government capital expenditure.
+st.markdown(
+    f"""
+**Source:** Controller General of Accounts, Ministry of Finance
 
-The CGA monthly reports present monthly values and cumulative
-year-to-date values. This dashboard attempts to extract the
-cumulative year-to-date value for each selected month.
+**Financial year:** {selected_fy}
 
-The financial year runs from April through March.
+**Selected month:** {selected_month}
 
-Data are provisional and may be revised by the Government
-of India.
-""")
+**Frequency:** Monthly cumulative accounts
 
-st.markdown("""
-### Official sources
+**Unit:** ₹ crore
 
-- [Controller General of Accounts](https://cga.gov.in/)
-- [CGA Monthly Accounts Dashboard](https://cga.gov.in/MonthDashboardReport/Published/list.aspx)
-- [CGA Monthly Reports](https://cga.nic.in/MonthlyReport/Published/)
-- [Ministry of Finance](https://www.finmin.gov.in/)
-""")
+**Interpretation:** Values are cumulative from
+April to the selected month, not standalone monthly flows.
+
+[Open the CGA source report]({cga_url})
+
+[Open CGA Monthly Accounts Dashboard](https://cga.gov.in/MonthDashboardReport/Published/list.aspx)
+"""
+)
 
 st.caption(
-    "India Economic Dashboard · Part 3 · "
-    "Official government data"
+    "CGA monthly accounts are provisional and may be revised."
 )
