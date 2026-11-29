@@ -16,7 +16,9 @@ st.set_page_config(
     layout="wide"
 )
 
-# -------------------- DESIGN --------------------
+# =========================================================
+# DESIGN / STYLING
+# =========================================================
 
 st.markdown("""
 <style>
@@ -67,7 +69,7 @@ st.markdown("""
 
 
 # =========================================================
-# SETTINGS
+# DASHBOARD SETTINGS
 # =========================================================
 
 COUNTRY_CODE = "IND"
@@ -87,7 +89,7 @@ INDICATORS = {
         "code": "NY.GDP.MKTP.KD.ZG",
         "title": "Real GDP growth",
         "subtitle": "Year over year, %",
-        "source": "World Bank · WDI",
+        "source": "World Bank · World Development Indicators",
         "color": "#4A83D8"
     },
 
@@ -95,7 +97,7 @@ INDICATORS = {
         "code": "FP.CPI.TOTL.ZG",
         "title": "Headline inflation",
         "subtitle": "Year over year, %",
-        "source": "World Bank · WDI",
+        "source": "World Bank · World Development Indicators",
         "color": "#4A83D8"
     },
 
@@ -103,7 +105,7 @@ INDICATORS = {
         "code": "NV.IND.TOTL.KD.ZG",
         "title": "Industrial value-added growth",
         "subtitle": "Year over year, %",
-        "source": "World Bank · WDI",
+        "source": "World Bank · World Development Indicators",
         "color": "#4A83D8"
     },
 
@@ -111,7 +113,7 @@ INDICATORS = {
         "code": "NV.IND.MANF.KD.ZG",
         "title": "Manufacturing value-added growth",
         "subtitle": "Year over year, %",
-        "source": "World Bank · WDI",
+        "source": "World Bank · World Development Indicators",
         "color": "#4A83D8"
     }
 }
@@ -198,7 +200,7 @@ st.title("India · Growth and inflation")
 
 
 # =========================================================
-# YEAR DROPDOWNS
+# YEAR SELECTION
 # =========================================================
 
 year_options = list(range(MIN_YEAR, MAX_YEAR + 1))
@@ -231,6 +233,8 @@ with col_refresh:
         use_container_width=True
     )
 
+
+# Check selected year range
 if start_year > end_year:
 
     st.error("Start year cannot be greater than end year.")
@@ -239,7 +243,7 @@ if start_year > end_year:
 
 
 # =========================================================
-# REFRESH
+# REFRESH BUTTON
 # =========================================================
 
 if refresh_clicked:
@@ -250,7 +254,7 @@ if refresh_clicked:
 
 
 # =========================================================
-# DATA STATUS
+# DASHBOARD INFORMATION
 # =========================================================
 
 refresh_time = datetime.now().strftime(
@@ -261,6 +265,11 @@ st.caption(
     f"Selected period: {start_year}–{end_year}  |  "
     f"Dashboard refresh: {refresh_time}  |  "
     f"Source: World Bank · World Development Indicators"
+)
+
+st.caption(
+    "Latest observation dates may differ between indicators "
+    "depending on when the source publishes its data."
 )
 
 st.markdown(
@@ -288,7 +297,7 @@ def draw_chart(indicator_name):
 
     df = data[indicator_name].copy()
 
-    # Apply selected year range
+    # Filter data to selected period
     df = df[
         (df["Year"] >= start_year) &
         (df["Year"] <= end_year)
@@ -300,6 +309,7 @@ def draw_chart(indicator_name):
 
     st.caption(info["subtitle"])
 
+    # Display error if data unavailable
     if df.empty:
 
         if indicator_name in errors:
@@ -317,7 +327,35 @@ def draw_chart(indicator_name):
 
         return
 
-    # Create compact chart
+    # -----------------------------------------------------
+    # X-AXIS TICK VALUES
+    # -----------------------------------------------------
+
+    # Every 5 years
+    tickvals = list(
+        range(start_year, end_year + 1, 5)
+    )
+
+    # Always add selected end year
+    if end_year not in tickvals:
+        tickvals.append(end_year)
+
+    # Explicitly include 2025 and 2026 if they fall
+    # inside the selected period
+    if start_year <= 2025 <= end_year:
+        tickvals.append(2025)
+
+    if start_year <= 2026 <= end_year:
+        tickvals.append(2026)
+
+    # Remove duplicates and sort
+    tickvals = sorted(set(tickvals))
+
+
+    # -----------------------------------------------------
+    # CREATE CHART
+    # -----------------------------------------------------
+
     fig = go.Figure()
 
     fig.add_trace(
@@ -337,40 +375,77 @@ def draw_chart(indicator_name):
         )
     )
 
+
+    # -----------------------------------------------------
+    # CHART FORMAT
+    # -----------------------------------------------------
+
     fig.update_layout(
         height=235,
+
         margin=dict(
             l=35,
             r=10,
             t=5,
             b=25
         ),
+
         plot_bgcolor="white",
         paper_bgcolor="white",
+
         showlegend=False,
         hovermode="x",
+
         font=dict(
             family="Arial",
             size=11,
             color="#555555"
         ),
+
         xaxis=dict(
             title=None,
+
             showgrid=False,
-            tickmode="auto",
-            nticks=6,
+
+            tickmode="array",
+
+            tickvals=tickvals,
+
+            ticktext=[
+                str(year) for year in tickvals
+            ],
+
             tickfont=dict(size=10),
-            linecolor="#CCCCCC"
+
+            linecolor="#CCCCCC",
+
+            range=[
+                start_year,
+                end_year
+            ],
+
+            fixedrange=False
         ),
+
         yaxis=dict(
             title=None,
+
             showgrid=True,
+
             gridcolor="#D9D9D9",
+
             zeroline=True,
+
             zerolinecolor="#AAAAAA",
+
             tickfont=dict(size=10)
         )
     )
+
+
+    # -----------------------------------------------------
+    # DISPLAY CHART
+    # -----------------------------------------------------
 
     st.plotly_chart(
         fig,
@@ -380,7 +455,11 @@ def draw_chart(indicator_name):
         }
     )
 
-    # Latest observation in the selected range
+
+    # -----------------------------------------------------
+    # LATEST OBSERVATION IN SELECTED PERIOD
+    # -----------------------------------------------------
+
     latest = df.iloc[-1]
 
     st.markdown(
@@ -392,6 +471,11 @@ def draw_chart(indicator_name):
         unsafe_allow_html=True
     )
 
+
+    # -----------------------------------------------------
+    # SOURCE
+    # -----------------------------------------------------
+
     st.caption(
         f"Source: {info['source']} | "
         f"Indicator: {info['code']}"
@@ -399,25 +483,28 @@ def draw_chart(indicator_name):
 
 
 # =========================================================
-# DASHBOARD LAYOUT
-# 2 x 2 COMPACT FORMAT
+# DASHBOARD LAYOUT - 2 x 2
 # =========================================================
 
 col1, col2 = st.columns(2, gap="medium")
 
 with col1:
+
     draw_chart("GDP Growth")
 
 with col2:
+
     draw_chart("Inflation")
 
 
 col3, col4 = st.columns(2, gap="medium")
 
 with col3:
+
     draw_chart("Industry Growth")
 
 with col4:
+
     draw_chart("Manufacturing Growth")
 
 
@@ -466,9 +553,13 @@ if not historical_df.empty:
         mime="text/csv"
     )
 
+else:
+
+    st.info("No data available for the selected period.")
+
 
 # =========================================================
-# SOURCES
+# SOURCES AND METHODOLOGY
 # =========================================================
 
 st.markdown(
@@ -489,9 +580,10 @@ Industry growth: Annual growth in industry value added, including construction.
 
 Manufacturing growth: Annual growth in manufacturing value added.
 
-Source: World Bank World Development Indicators. Data are retrieved
-through the official World Bank API. No missing observations are
-interpolated or artificially generated.
+Source: World Bank World Development Indicators.
+
+Data are retrieved through the official World Bank API.
+No missing observations are interpolated or artificially generated.
 """)
 
 st.markdown("""
@@ -502,6 +594,8 @@ st.markdown("""
 - [Industry Growth](https://data.worldbank.org/indicator/NV.IND.TOTL.KD.ZG?locations=IN)
 - [Manufacturing Growth](https://data.worldbank.org/indicator/NV.IND.MANF.KD.ZG?locations=IN)
 """)
+
+st.markdown("---")
 
 st.caption(
     "India Economic Dashboard · International Finance Project"
