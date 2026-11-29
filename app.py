@@ -603,206 +603,267 @@ st.caption(
 
 # =========================================================
 # PART 2 - INDIA
-# INTEREST RATES AND PUBLIC FINANCES
-# REVISED VERSION
+# INTEREST RATES AND MONETARY CONDITIONS
+# OFFICIAL RBI DATA
 # =========================================================
 
-import time
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
+import re
+from datetime import datetime
+
+from bs4 import BeautifulSoup
 
 
 st.markdown("---")
 
-st.title("India · Interest rates and public finances")
+st.title("India · Interest rates and monetary conditions")
+
+st.caption(
+    "Source: Reserve Bank of India · Major Monetary Policy Rates "
+    "and Reserve Requirements"
+)
+
+
+# =========================================================
+# OFFICIAL RBI SOURCE
+# =========================================================
+
+RBI_RATE_SOURCE = (
+    "https://www.rbi.org.in/scripts/PublicationsView.aspx?Id=23865"
+)
+
+RBI_SOURCE_NAME = (
+    "Reserve Bank of India · Table 40"
+)
 
 
 # =========================================================
 # INDICATORS
 # =========================================================
 
-PART2_INDICATORS = {
+RBI_INDICATORS = {
 
-    "Lending Interest Rate": {
-        "code": "FR.INR.LEND",
-        "title": "Lending interest rate",
-        "subtitle": "Percent · Annual",
-        "source": "World Bank WDI · IMF",
-        "color": "#4A83D8",
-        "unit": "%"
+    "Repo Rate": {
+        "title": "Central bank policy repo rate",
+        "subtitle": "Percent",
+        "column_index": 2,
+        "color": "#4A83D8"
     },
 
-    "Government Debt": {
-        "code": "GC.DOD.TOTL.GD.ZS",
-        "title": "Central government debt",
-        "subtitle": "Percent of GDP",
-        "source": "World Bank WDI · IMF Government Finance Statistics",
-        "color": "#4A83D8",
-        "unit": "% of GDP"
+    "Reverse Repo Rate": {
+        "title": "Reverse repo rate",
+        "subtitle": "Percent",
+        "column_index": 3,
+        "color": "#4A83D8"
     },
 
-    "Fiscal Balance": {
-        "code": "GC.NLD.TOTL.GD.ZS",
-        "title": "Government fiscal balance",
-        "subtitle": "Percent of GDP · Negative = deficit",
-        "source": "World Bank WDI · IMF Government Finance Statistics",
-        "color": "#4A83D8",
-        "unit": "% of GDP"
+    "CRR": {
+        "title": "Cash reserve ratio (CRR)",
+        "subtitle": "Percent of banks' net demand and time liabilities",
+        "column_index": 6,
+        "color": "#4A83D8"
     },
 
-    "Domestic Credit Growth": {
-        "code": "FM.AST.DOMO.ZG.M3",
-        "title": "Domestic credit growth",
-        "subtitle": "Annual growth, %",
-        "source": "World Bank WDI · IMF International Financial Statistics",
-        "color": "#4A83D8",
-        "unit": "%"
+    "SLR": {
+        "title": "Statutory liquidity ratio (SLR)",
+        "subtitle": "Percent of banks' net demand and time liabilities",
+        "column_index": 7,
+        "color": "#4A83D8"
     }
 }
 
 
 # =========================================================
-# ROBUST HTTP SESSION
+# FETCH AND PARSE RBI TABLE
 # =========================================================
 
-def create_world_bank_session():
+@st.cache_data(ttl=43200)
+def fetch_rbi_rates():
 
-    session = requests.Session()
-
-    retry_strategy = Retry(
-        total=4,
-        connect=4,
-        read=4,
-        status=4,
-        backoff_factor=1.5,
-        status_forcelist=[429, 500, 502, 503, 504],
-        allowed_methods=["GET"]
-    )
-
-    adapter = HTTPAdapter(
-        max_retries=retry_strategy
-    )
-
-    session.mount("https://", adapter)
-    session.mount("http://", adapter)
-
-    session.headers.update({
-        "User-Agent": "IndiaEconomicDashboard/1.0"
-    })
-
-    return session
-
-
-# =========================================================
-# FETCH DATA
-# =========================================================
-
-@st.cache_data(ttl=21600)
-def fetch_part2_indicator(indicator_code):
-
-    session = create_world_bank_session()
-
-    url = (
-        f"https://api.worldbank.org/v2/country/IND/"
-        f"indicator/{indicator_code}"
-    )
-
-    params = {
-        "format": "json",
-        "date": "2000:2026",
-        "per_page": 1000
-    }
-
-    response = session.get(
-        url,
-        params=params,
-        timeout=(15, 60)
+    response = requests.get(
+        RBI_RATE_SOURCE,
+        timeout=(20, 60),
+        headers={
+            "User-Agent": "Mozilla/5.0 IndiaEconomicDashboard"
+        }
     )
 
     response.raise_for_status()
 
-    result = response.json()
+    soup = BeautifulSoup(
+        response.text,
+        "html.parser"
+    )
 
-    if not isinstance(result, list) or len(result) < 2:
+    # Find the table containing RBI's effective-date history
+    target_table = None
+
+    for table in soup.find_all("table"):
+
+        table_text = table.get_text(
+            " ",
+            strip=True
+        ).lower()
+
+        if (
+            "effective date" in table_text
+            and "repo" in table_text
+            and "cash reserve ratio" in table_text
+        ):
+
+            target_table = table
+            break
+
+    if target_table is None:
 
         raise ValueError(
-            "Unexpected response received from World Bank API."
+            "Could not locate RBI Table 40 on the official website."
         )
 
-    if result[1] is None:
 
-        return pd.DataFrame(
-            columns=["Year", "Value"]
-        )
+    # -----------------------------------------------------
+    # PARSE DATA ROWS
+    # -----------------------------------------------------
 
-    records = []
+    parsed_rows = []
 
-    for item in result[1]:
+    date_pattern = re.compile(
+        r"^\d{1,2}[-/]\d{1,2}[-/]\d{4}$"
+    )
 
-        if item.get("value") is not None:
+    for row in target_table.find_all("tr"):
 
-            records.append({
-                "Year": int(item["date"]),
-                "Value": float(item["value"])
-            })
+        cells = [
+            cell.get_text(" ", strip=True)
+            for cell in row.find_all(["td", "th"])
+        ]
 
-    df = pd.DataFrame(records)
+        if len(cells) < 8:
 
-    if not df.empty:
+            continue
 
-        df = (
-            df.sort_values("Year")
-            .reset_index(drop=True)
-        )
+        date_text = cells[0].strip()
 
-    return df
+        if not date_pattern.match(date_text):
 
-
-# =========================================================
-# LOAD PART 2
-# =========================================================
-
-@st.cache_data(ttl=21600)
-def load_part2_data():
-
-    results = {}
-    errors = {}
-
-    for name, info in PART2_INDICATORS.items():
+            continue
 
         try:
 
-            results[name] = fetch_part2_indicator(
-                info["code"]
+            effective_date = pd.to_datetime(
+                date_text,
+                dayfirst=True,
+                errors="coerce"
             )
 
-        except Exception as error:
+        except Exception:
 
-            results[name] = pd.DataFrame(
-                columns=["Year", "Value"]
-            )
+            continue
 
-            errors[name] = str(error)
+        if pd.isna(effective_date):
 
-    return results, errors
+            continue
+
+
+        parsed_rows.append({
+            "Date": effective_date,
+            "Bank Rate": cells[1],
+            "Repo Rate": cells[2],
+            "Reverse Repo Rate": cells[3],
+            "SDF": cells[4],
+            "MSF": cells[5],
+            "CRR": cells[6],
+            "SLR": cells[7]
+        })
+
+
+    if not parsed_rows:
+
+        raise ValueError(
+            "RBI source was accessed, but no historical rows "
+            "could be parsed."
+        )
+
+
+    raw_df = pd.DataFrame(parsed_rows)
+
+    raw_df = raw_df.sort_values(
+        "Date"
+    ).reset_index(drop=True)
+
+
+    # -----------------------------------------------------
+    # CONVERT VALUES
+    # -----------------------------------------------------
+
+    rate_columns = [
+        "Bank Rate",
+        "Repo Rate",
+        "Reverse Repo Rate",
+        "SDF",
+        "MSF",
+        "CRR",
+        "SLR"
+    ]
+
+    for column in rate_columns:
+
+        raw_df[column] = (
+            raw_df[column]
+            .replace("-", pd.NA)
+            .replace("", pd.NA)
+            .astype("string")
+            .str.replace(",", "", regex=False)
+        )
+
+        raw_df[column] = pd.to_numeric(
+            raw_df[column],
+            errors="coerce"
+        )
+
+
+    # RBI uses "-" to indicate no change.
+    # Forward-fill each rate to create its effective historical level.
+    for column in rate_columns:
+
+        raw_df[column] = raw_df[column].ffill()
+
+
+    return raw_df
 
 
 # =========================================================
-# REFRESH CONTROL
+# LOAD RBI DATA
 # =========================================================
 
-part2_refresh_col1, part2_refresh_col2 = st.columns(
+try:
+
+    rbi_rates_df = fetch_rbi_rates()
+
+    rbi_data_error = None
+
+except Exception as error:
+
+    rbi_rates_df = pd.DataFrame()
+
+    rbi_data_error = str(error)
+
+
+# =========================================================
+# REFRESH BUTTON
+# =========================================================
+
+rbi_refresh_col1, rbi_refresh_col2 = st.columns(
     [1, 4]
 )
 
-with part2_refresh_col1:
+with rbi_refresh_col1:
 
-    part2_refresh_clicked = st.button(
-        "🔄 Refresh Part 2",
-        key="part2_refresh"
+    rbi_refresh_clicked = st.button(
+        "🔄 Refresh RBI data",
+        key="rbi_part2_refresh"
     )
 
-if part2_refresh_clicked:
+if rbi_refresh_clicked:
 
     st.cache_data.clear()
 
@@ -810,29 +871,43 @@ if part2_refresh_clicked:
 
 
 # =========================================================
-# LOAD DATA
+# SOURCE STATUS
 # =========================================================
 
-with st.spinner("Loading Part 2 economic data..."):
+if rbi_data_error:
 
-    part2_data, part2_errors = load_part2_data()
+    st.error(
+        "RBI data could not be retrieved automatically."
+    )
+
+    st.caption(
+        f"Technical details: {rbi_data_error}"
+    )
+
+    st.markdown(
+        f"[Open the official RBI source]({RBI_RATE_SOURCE})"
+    )
+
+else:
+
+    latest_source_date = (
+        rbi_rates_df["Date"].max()
+    )
+
+    st.caption(
+        f"RBI source accessed successfully | "
+        f"Latest effective date in source table: "
+        f"{latest_source_date.strftime('%d %b %Y')}"
+    )
 
 
 # =========================================================
-# PART 2 CHART FUNCTION
+# CHART FUNCTION
 # =========================================================
 
-def draw_part2_chart(indicator_name):
+def draw_rbi_chart(indicator_name):
 
-    info = PART2_INDICATORS[indicator_name]
-
-    df = part2_data[indicator_name].copy()
-
-    # Filter using the same year dropdowns as Part 1
-    df = df[
-        (df["Year"] >= start_year) &
-        (df["Year"] <= end_year)
-    ]
+    info = RBI_INDICATORS[indicator_name]
 
     st.markdown(
         f"### {info['title']}"
@@ -842,35 +917,94 @@ def draw_part2_chart(indicator_name):
         info["subtitle"]
     )
 
-    # -----------------------------------------------------
-    # DATA ERROR / EMPTY DATA
-    # -----------------------------------------------------
+
+    if rbi_data_error:
+
+        st.error(
+            "Unable to load the RBI historical rate table."
+        )
+
+        return
+
+
+    column_name = indicator_name
+
+    df = rbi_rates_df[
+        ["Date", column_name]
+    ].copy()
+
+    df = df.rename(
+        columns={
+            column_name: "Value"
+        }
+    )
+
+    df = df.dropna(
+        subset=["Value"]
+    )
+
 
     if df.empty:
 
-        if indicator_name in part2_errors:
-
-            st.error(
-                "Unable to retrieve this series after "
-                "multiple connection attempts."
-            )
-
-            st.caption(
-                f"Error details: {part2_errors[indicator_name]}"
-            )
-
-        else:
-
-            st.warning(
-                f"No published observations for "
-                f"{start_year}–{end_year}."
-            )
+        st.warning(
+            "No observations available for this series."
+        )
 
         return
 
 
     # -----------------------------------------------------
-    # X-AXIS LABELS
+    # FILTER TO SELECTED YEARS
+    # -----------------------------------------------------
+
+    start_date = pd.Timestamp(
+        f"{start_year}-01-01"
+    )
+
+    end_date = pd.Timestamp(
+        f"{end_year}-12-31"
+    )
+
+
+    # Include the latest observation before selected start year
+    # to establish the correct starting level on the chart.
+    previous_df = df[
+        df["Date"] < start_date
+    ]
+
+    selected_df = df[
+        (df["Date"] >= start_date) &
+        (df["Date"] <= end_date)
+    ]
+
+
+    if not previous_df.empty:
+
+        baseline = previous_df.iloc[-1:]
+
+        chart_df = pd.concat(
+            [baseline, selected_df]
+        ).drop_duplicates(
+            subset=["Date"]
+        )
+
+    else:
+
+        chart_df = selected_df.copy()
+
+
+    if chart_df.empty:
+
+        st.warning(
+            f"No RBI observations available between "
+            f"{start_year} and {end_year}."
+        )
+
+        return
+
+
+    # -----------------------------------------------------
+    # YEAR TICKS
     # -----------------------------------------------------
 
     tickvals = list(
@@ -889,27 +1023,30 @@ def draw_part2_chart(indicator_name):
 
         tickvals.append(2026)
 
-    tickvals = sorted(set(tickvals))
+    tickvals = sorted(
+        set(tickvals)
+    )
 
 
     # -----------------------------------------------------
-    # CHART
+    # CREATE CHART
     # -----------------------------------------------------
 
     fig = go.Figure()
 
     fig.add_trace(
         go.Scatter(
-            x=df["Year"],
-            y=df["Value"],
+            x=chart_df["Date"],
+            y=chart_df["Value"],
             mode="lines",
             line=dict(
                 color=info["color"],
-                width=2
+                width=2,
+                shape="hv"
             ),
             hovertemplate=(
-                "Year: %{x}<br>"
-                "Value: %{y:.2f}"
+                "Effective date: %{x|%d %b %Y}<br>"
+                "Rate: %{y:.2f}%"
                 "<extra></extra>"
             )
         )
@@ -917,16 +1054,16 @@ def draw_part2_chart(indicator_name):
 
 
     # -----------------------------------------------------
-    # COMPACT LAYOUT
+    # LAYOUT
     # -----------------------------------------------------
 
     fig.update_layout(
 
-        height=220,
+        height=230,
 
         margin=dict(
             l=35,
-            r=5,
+            r=10,
             t=5,
             b=25
         ),
@@ -948,15 +1085,19 @@ def draw_part2_chart(indicator_name):
             title=None,
             showgrid=False,
             tickmode="array",
-            tickvals=tickvals,
+            tickvals=[
+                pd.Timestamp(f"{year}-01-01")
+                for year in tickvals
+            ],
             ticktext=[
-                str(year) for year in tickvals
+                str(year)
+                for year in tickvals
             ],
             tickfont=dict(size=9),
             linecolor="#CCCCCC",
             range=[
-                start_year,
-                end_year
+                start_date,
+                end_date
             ]
         ),
 
@@ -964,8 +1105,7 @@ def draw_part2_chart(indicator_name):
             title=None,
             showgrid=True,
             gridcolor="#D9D9D9",
-            zeroline=True,
-            zerolinecolor="#AAAAAA",
+            zeroline=False,
             tickfont=dict(size=9)
         )
     )
@@ -990,167 +1130,175 @@ def draw_part2_chart(indicator_name):
 
     latest = df.iloc[-1]
 
-    latest_year = int(latest["Year"])
+    latest_date = latest["Date"]
 
-    latest_value = float(latest["Value"])
+    latest_value = latest["Value"]
+
 
     st.markdown(
         f"""
         <div class="latest-value">
-            {latest_value:.2f} · {latest_year}
+            {latest_value:.2f}% ·
+            {latest_date.strftime('%d %b %Y')}
         </div>
         """,
         unsafe_allow_html=True
     )
 
 
-    # -----------------------------------------------------
-    # DATA COVERAGE
-    # -----------------------------------------------------
-
     st.caption(
-        f"Latest observation available: {latest_year}"
-    )
-
-    st.caption(
-        f"Source: {info['source']} | "
-        f"Indicator: {info['code']}"
+        f"Source: RBI · Table 40 | "
+        f"Latest effective observation: "
+        f"{latest_date.strftime('%d %b %Y')}"
     )
 
 
 # =========================================================
-# 2 x 2 PART 2 DASHBOARD
+# 2 x 2 RBI DASHBOARD
 # =========================================================
 
-part2_col1, part2_col2 = st.columns(
-    2,
-    gap="medium"
-)
+if not rbi_data_error:
 
-with part2_col1:
-
-    draw_part2_chart(
-        "Lending Interest Rate"
+    rbi_col1, rbi_col2 = st.columns(
+        2,
+        gap="medium"
     )
 
-with part2_col2:
+    with rbi_col1:
 
-    draw_part2_chart(
-        "Government Debt"
+        draw_rbi_chart(
+            "Repo Rate"
+        )
+
+    with rbi_col2:
+
+        draw_rbi_chart(
+            "Reverse Repo Rate"
+        )
+
+
+    rbi_col3, rbi_col4 = st.columns(
+        2,
+        gap="medium"
     )
 
+    with rbi_col3:
 
-part2_col3, part2_col4 = st.columns(
-    2,
-    gap="medium"
-)
+        draw_rbi_chart(
+            "CRR"
+        )
 
-with part2_col3:
+    with rbi_col4:
 
-    draw_part2_chart(
-        "Fiscal Balance"
-    )
-
-with part2_col4:
-
-    draw_part2_chart(
-        "Domestic Credit Growth"
-    )
+        draw_rbi_chart(
+            "SLR"
+        )
 
 
 # =========================================================
-# PART 2 DATA TABLE
+# HISTORICAL DATA TABLE
 # =========================================================
 
 st.markdown("---")
 
-st.markdown("### Part 2 · Historical data")
-
-part2_selected_indicator = st.selectbox(
-    "Select indicator",
-    list(PART2_INDICATORS.keys()),
-    key="part2_historical_indicator"
+st.markdown(
+    "### RBI · Historical policy rates and reserve requirements"
 )
 
-part2_historical_df = part2_data[
-    part2_selected_indicator
-].copy()
 
-part2_historical_df = part2_historical_df[
-    (part2_historical_df["Year"] >= start_year) &
-    (part2_historical_df["Year"] <= end_year)
-]
+if not rbi_data_error:
 
-part2_historical_df = part2_historical_df.sort_values(
-    "Year",
-    ascending=False
-)
+    historical_rbi_df = rbi_rates_df.copy()
 
-if not part2_historical_df.empty:
+    historical_rbi_df = historical_rbi_df[
+        (historical_rbi_df["Date"].dt.year >= start_year) &
+        (historical_rbi_df["Date"].dt.year <= end_year)
+    ]
+
+    historical_rbi_df = historical_rbi_df.sort_values(
+        "Date",
+        ascending=False
+    )
+
+    display_columns = [
+        "Date",
+        "Repo Rate",
+        "Reverse Repo Rate",
+        "CRR",
+        "SLR"
+    ]
+
+    historical_rbi_df = historical_rbi_df[
+        display_columns
+    ]
+
+    historical_rbi_df["Date"] = (
+        historical_rbi_df["Date"]
+        .dt.strftime("%d %b %Y")
+    )
 
     st.dataframe(
-        part2_historical_df,
+        historical_rbi_df,
         use_container_width=True,
         hide_index=True,
-        height=250
+        height=300
     )
 
     st.download_button(
-        "Download Part 2 historical data",
-        data=part2_historical_df.to_csv(index=False),
-        file_name=(
-            f"India_{part2_selected_indicator}.csv"
-        ),
+        "Download RBI historical rates",
+        data=historical_rbi_df.to_csv(index=False),
+        file_name="India_RBI_Policy_Rates.csv",
         mime="text/csv",
-        key="part2_download"
-    )
-
-else:
-
-    st.info(
-        "No data available for the selected period."
+        key="rbi_historical_download"
     )
 
 
 # =========================================================
-# SOURCES & METHODOLOGY
+# SOURCE & METHODOLOGY
 # =========================================================
 
 st.markdown("---")
 
-st.markdown("### Part 2 · Sources and methodology")
+st.markdown(
+    "### Sources and methodology"
+)
 
 st.markdown("""
-**Lending interest rate**
+**Policy Repo Rate**
 
-Annual bank lending interest rate (%). This is the average
-lending rate charged by banks and is not the RBI policy repo rate.
+The RBI policy repo rate is the main monetary policy rate
+used to signal the monetary policy stance.
 
-**Central government debt**
+**Reverse Repo Rate**
 
-Central government debt as a percentage of GDP. Debt is a
-stock measure, not an annual fiscal deficit.
+The reverse repo rate is the rate at which the RBI absorbs
+liquidity from banks through the relevant facility.
 
-**Government fiscal balance**
+**Cash Reserve Ratio (CRR)**
 
-Net lending (+) / net borrowing (-) as a percentage of GDP.
-Negative observations indicate government borrowing/deficit.
+The proportion of banks' net demand and time liabilities
+required to be maintained as cash reserves with the RBI.
 
-**Domestic credit growth**
+**Statutory Liquidity Ratio (SLR)**
 
-Annual growth in claims on other sectors of the domestic
-economy relative to broad money.
+The proportion of banks' net demand and time liabilities
+required to be maintained in specified liquid assets.
+
+The charts display the effective rate over time. RBI rows
+with a dash indicate no change; the prior rate is carried
+forward until a new effective rate is recorded.
+
+The charts are not interpolated. They use the effective
+dates published by the RBI.
 """)
 
-st.markdown("""
-**Official data links**
-
-- [Lending interest rate](https://data.worldbank.org/indicator/FR.INR.LEND?locations=IN)
-- [Central government debt](https://data.worldbank.org/indicator/GC.DOD.TOTL.GD.ZS?locations=IN)
-- [Government fiscal balance](https://data.worldbank.org/indicator/GC.NLD.TOTL.GD.ZS?locations=IN)
-- [Domestic credit growth](https://data.worldbank.org/indicator/FM.AST.DOMO.ZG.M3?locations=IN)
-- [RBI Database on Indian Economy](https://data.rbi.org.in/DBIE/)
-""")
+st.markdown(
+    f"""
+**Primary source:**  
+[Reserve Bank of India – Table 40: Major Monetary Policy Rates
+and Reserve Requirements]({RBI_RATE_SOURCE})
+"""
+)
 
 st.caption(
     "Part 2 · India Economic Dashboard · International Finance Project"
