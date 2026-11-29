@@ -1304,1063 +1304,281 @@ st.caption(
     "Part 2 · India Economic Dashboard · International Finance Project"
 )
 # ============================================================
+# ============================================================
 # PART 3 — INDIA: PUBLIC FINANCES & FISCAL POSITION
-# REPLACEMENT VERSION — USES JSON DATA SOURCE
+# Corrected: uses Part 1's shared Start year / End year selector
+# No separate FY/month selector. Fiscal totals use March observations.
 # ============================================================
 
-import streamlit as st
-import pandas as pd
-import requests
-import plotly.graph_objects as go
-from datetime import datetime
-
 st.markdown("---")
-
 st.title("India · Public finances and fiscal position")
+st.caption("Source: RBI DBIE fiscal-data compilation · Measure of India · underlying CGA/Ministry of Finance releases")
 
-st.caption(
-    "Source: RBI DBIE fiscal data compilation · "
-    "Measure of India · Government of India fiscal accounts"
-)
-
-# ------------------------------------------------------------
-# DATA SOURCE
-# ------------------------------------------------------------
-
-P3_JSON_URL = (
-    "https://measure.thisindianlife.today/data/"
-    "public-finance-centre-monthly.json"
-)
-
-P3_SOURCE_PAGE = (
-    "https://measure.thisindianlife.today/data/"
-    "public-finance-centre-monthly/"
-)
-
-P3_OFFICIAL_RBI = (
-    "https://www.rbi.org.in/"
-)
-
-# ------------------------------------------------------------
-# MONTHS
-# ------------------------------------------------------------
-
-P3_MONTHS = [
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-    "January",
-    "February",
-    "March"
-]
-
-P3_MONTH_NUMBER = {
-    month: number
-    for number, month in enumerate(
-        P3_MONTHS,
-        start=4
-    )
-}
-
-# January-March are calendar year after FY start
-for month, number in {
-    "January": 1,
-    "February": 2,
-    "March": 3
-}.items():
-
-    P3_MONTH_NUMBER[month] = number
-
-
-# ------------------------------------------------------------
-# DATA FETCH
-# ------------------------------------------------------------
+P3_JSON_URL = "https://measure.thisindianlife.today/data/public-finance-centre-monthly.json"
+P3_SOURCE_PAGE = "https://measure.thisindianlife.today/data/public-finance-centre-monthly/"
+P3_OFFICIAL_SOURCE = "https://cga.nic.in/"
 
 @st.cache_data(ttl=21600)
 def p3_fetch_data():
-
-    response = requests.get(
-        P3_JSON_URL,
-        timeout=30,
-        headers={
-            "User-Agent": (
-                "Mozilla/5.0 "
-                "IndiaEconomicDashboard/1.0"
-            )
-        }
-    )
-
-    response.raise_for_status()
-
-    raw = response.json()
-
-    dates = pd.to_datetime(
-        raw.get("dates", []),
-        errors="coerce"
-    )
-
-    series_data = raw.get(
-        "series",
-        {}
-    )
-
-    data = pd.DataFrame(
-        {
-            "Date": dates
-        }
-    )
-
-    for series_key, series_info in (
-        series_data.items()
-    ):
-
-        values = series_info.get(
-            "data",
-            []
-        )
-
-        # Align series data with dates
-        if len(values) == len(dates):
-
-            data[series_key] = values
-
-    data["CalendarYear"] = (
-        data["Date"].dt.year
-    )
-
-    data["CalendarMonth"] = (
-        data["Date"].dt.month
-    )
-
-    # Determine financial year
-    data["FYStartYear"] = (
-        data["CalendarYear"]
-    )
-
-    data.loc[
-        data["CalendarMonth"] <= 3,
-        "FYStartYear"
-    ] = (
-        data.loc[
-            data["CalendarMonth"] <= 3,
-            "CalendarYear"
-        ]
-        - 1
-    )
-
-    data["FinancialYear"] = (
-        data["FYStartYear"].astype(str)
-        + "-"
-        + (
-            data["FYStartYear"] + 1
-        ).astype(str).str[-2:]
-    )
-
+    r = requests.get(P3_JSON_URL, timeout=45, headers={"User-Agent":"IndiaEconomicDashboard/1.0"})
+    r.raise_for_status()
+    raw = r.json()
+    dates = pd.to_datetime(raw.get("dates", []), errors="coerce")
+    data = pd.DataFrame({"Date": dates})
+    for key, info in raw.get("series", {}).items():
+        vals = info.get("data", [])
+        if len(vals) == len(dates):
+            data[key] = pd.to_numeric(pd.Series(vals), errors="coerce").values
+    data = data.dropna(subset=["Date"]).copy()
+    data["CalendarYear"] = data["Date"].dt.year
+    data["CalendarMonth"] = data["Date"].dt.month
+    data["FYStartYear"] = data["CalendarYear"] - (data["CalendarMonth"] <= 3).astype(int)
+    data["FinancialYear"] = data["FYStartYear"].astype(str) + "–" + (data["FYStartYear"] + 1).astype(str).str[-2:]
     return data, raw
 
-
-# ------------------------------------------------------------
-# REFRESH CONTROL
-# ------------------------------------------------------------
-
-p3_refresh = st.button(
-    "🔄 Refresh public finance data",
-    key="p3_refresh"
-)
-
-if p3_refresh:
-
-    p3_fetch_data.clear()
-
-    st.rerun()
-
-
-# ------------------------------------------------------------
-# LOAD DATA
-# ------------------------------------------------------------
-
-try:
-
-    with st.spinner(
-        "Retrieving public finance data..."
-    ):
-
-        p3_data, p3_raw = (
-            p3_fetch_data()
-        )
-
-    p3_meta = p3_raw.get(
-        "meta",
-        {}
-    )
-
-    p3_latest_period = (
-        p3_meta.get(
-            "latestPeriod",
-            "Unknown"
-        )
-    )
-
-    p3_vintage = (
-        p3_meta.get(
-            "vintage",
-            "Unknown"
-        )
-    )
-
-    st.success(
-        "Fiscal data loaded successfully."
-    )
-
-except Exception as e:
-
-    st.error(
-        "Unable to retrieve public finance data: "
-        + str(e)
-    )
-
-    st.markdown(
-        f"[Open data source]({P3_SOURCE_PAGE})"
-    )
-
-    st.stop()
-
-
-# ------------------------------------------------------------
-# STATUS INFORMATION
-# ------------------------------------------------------------
-
-p3_status_col1, p3_status_col2, p3_status_col3 = (
-    st.columns(3)
-)
-
-with p3_status_col1:
-
-    st.metric(
-        "Latest data period",
-        p3_latest_period
-    )
-
-with p3_status_col2:
-
-    st.metric(
-        "Dataset vintage",
-        p3_vintage
-    )
-
-with p3_status_col3:
-
-    st.metric(
-        "Dashboard refresh",
-        datetime.now().strftime(
-            "%d %b %Y · %H:%M:%S"
-        )
-    )
-
-st.caption(
-    "Dashboard refresh time is separate from the "
-    "latest observation date available in the dataset."
-)
-
-
-# ------------------------------------------------------------
-# FINANCIAL YEAR SELECTOR
-# ------------------------------------------------------------
-
-p3_available_fy = sorted(
-    p3_data[
-        p3_data["FYStartYear"] >= 2000
-    ]["FYStartYear"]
-    .dropna()
-    .astype(int)
-    .unique()
-)
-
-p3_fy_options = [
-    f"{year}-{str(year + 1)[-2:]}"
-    for year in p3_available_fy
-]
-
-p3_latest_fy = (
-    p3_data["FYStartYear"]
-    .max()
-)
-
-p3_latest_fy_label = (
-    f"{int(p3_latest_fy)}-"
-    f"{str(int(p3_latest_fy) + 1)[-2:]}"
-)
-
-p3_default_fy_index = (
-    p3_fy_options.index(
-        p3_latest_fy_label
-    )
-    if p3_latest_fy_label
-    in p3_fy_options
-    else len(p3_fy_options) - 1
-)
-
-p3_col1, p3_col2 = st.columns(
-    2
-)
-
-with p3_col1:
-
-    p3_selected_fy = st.selectbox(
-        "Financial year",
-        options=p3_fy_options,
-        index=p3_default_fy_index,
-        key="p3_financial_year"
-    )
-
-with p3_col2:
-
-    p3_selected_month = st.selectbox(
-        "Month",
-        options=P3_MONTHS,
-        index=(
-            P3_MONTHS.index("July")
-            if "July" in P3_MONTHS
-            else 0
-        ),
-        key="p3_month"
-    )
-
-
-p3_selected_start_year = int(
-    p3_selected_fy.split("-")[0]
-)
-
-
-# ------------------------------------------------------------
-# CALCULATE SELECTED DATE
-# ------------------------------------------------------------
-
-p3_month_number = (
-    P3_MONTH_NUMBER[
-        p3_selected_month
-    ]
-)
-
-if p3_month_number >= 4:
-
-    p3_calendar_year = (
-        p3_selected_start_year
-    )
-
-else:
-
-    p3_calendar_year = (
-        p3_selected_start_year + 1
-    )
-
-
-p3_selected_date = pd.Timestamp(
-    year=p3_calendar_year,
-    month=p3_month_number,
-    day=1
-)
-
-
-p3_selected_data = p3_data[
-    p3_data["Date"]
-    == p3_selected_date
-]
-
-
-# ------------------------------------------------------------
-# SERIES MAPPING
-# ------------------------------------------------------------
-
 P3_SERIES_MAP = {
-    "Revenue receipts": [
-        "revenue_receipts"
-    ],
-
-    "Total expenditure": [
-        "total_expenditure"
-    ],
-
-    "Fiscal deficit": [
-        "fiscal_deficit"
-    ],
-
-    "Capital expenditure": [
-        "capital_expenditure"
-    ],
-
-    "Revenue expenditure": [
-        "revenue_expenditure"
-    ],
-
-    "Revenue deficit": [
-        "revenue_deficit"
-    ],
-
-    "Interest payments": [
-        "interest_payments"
-    ],
-
-    "Primary deficit": [
-        "primary_deficit"
-    ],
-
-    "Net tax revenue": [
-        "tax_revenue",
-        "net_tax_revenue"
-    ],
-
-    "Non-tax revenue": [
-        "non_tax_revenue"
-    ]
+    "Revenue receipts": ["revenue_receipts"],
+    "Total expenditure": ["total_expenditure"],
+    "Fiscal deficit": ["fiscal_deficit"],
+    "Capital expenditure": ["capital_expenditure"],
+    "Revenue expenditure": ["revenue_expenditure"],
+    "Revenue deficit": ["revenue_deficit"],
+    "Interest payments": ["interest_payments"],
+    "Primary deficit": ["primary_deficit"],
+    "Net tax revenue": ["tax_revenue", "net_tax_revenue"],
+    "Non-tax revenue": ["non_tax_revenue"]
 }
 
+p3_refresh = st.button("🔄 Refresh public-finance data", key="p3_refresh")
+if p3_refresh:
+    p3_fetch_data.clear()
+    st.rerun()
 
-# ------------------------------------------------------------
-# FIND SERIES COLUMN
-# ------------------------------------------------------------
+try:
+    with st.spinner("Loading public-finance dataset..."):
+        p3_data, p3_raw = p3_fetch_data()
+    p3_meta = p3_raw.get("meta", {})
+    p3_vintage = p3_meta.get("vintage", "Not specified by source")
+    p3_latest_period = p3_meta.get("latestPeriod", p3_data["Date"].max().strftime("%Y-%m"))
+    st.success("Public-finance dataset retrieved successfully.")
+except Exception as e:
+    st.error(f"Public-finance data retrieval failed: {e}")
+    st.markdown(f"[Open dataset]({P3_SOURCE_PAGE}) · [Official CGA source]({P3_OFFICIAL_SOURCE})")
+    p3_data = pd.DataFrame()
+    p3_raw = {}
+    p3_vintage = "Unavailable"
+    p3_latest_period = "Unavailable"
 
-def p3_find_series(
-    possible_names
-):
+if not p3_data.empty:
+    status_cols = st.columns(3)
+    status_cols[0].metric("Latest source observation", str(p3_latest_period))
+    status_cols[1].metric("Dataset vintage", str(p3_vintage))
+    status_cols[2].metric("Dashboard refresh", datetime.now().strftime("%d %b %Y · %H:%M:%S"))
+    st.caption("The dashboard refresh timestamp is separate from the source's latest observation period.")
 
-    for name in possible_names:
+    # Use the SAME Part 1 year-range controls; no independent selectors here.
+    p3_filtered = p3_data[(p3_data["FYStartYear"] >= start_year) & (p3_data["FYStartYear"] <= end_year)].copy()
+    # March is the FY-end cumulative observation, when available.
+    p3_annual = p3_data[p3_data["CalendarMonth"] == 3].copy()
+    p3_annual = p3_annual[(p3_annual["FYStartYear"] >= start_year) & (p3_annual["FYStartYear"] <= end_year)]
+    p3_annual = p3_annual.sort_values("FYStartYear")
 
-        if name in p3_data.columns:
+    def p3_col_for(names):
+        for name in names:
+            if name in p3_data.columns:
+                return name
+        return None
 
-            return name
+    def p3_chart(title, candidates, subtitle="₹ crore · cumulative FY-end (March)"):
+        st.markdown(f"### {title}")
+        st.caption(subtitle)
+        col = p3_col_for(candidates)
+        if col is None:
+            st.info("This series is not present in the retrieved dataset.")
+            return
+        chart = p3_annual[["FYStartYear", col]].dropna().copy()
+        if chart.empty:
+            st.info("No March/FY-end observations are available for this indicator in the selected year range.")
+            return
+        fig = go.Figure()
+        fig.add_trace(go.Scatter(x=chart["FYStartYear"], y=chart[col], mode="lines", line=dict(color="#4A83D8", width=2.5), hovertemplate="FY starting %{x}<br>₹ crore: %{y:,.0f}<extra></extra>"))
+        fig.update_layout(height=280, margin=dict(l=45,r=10,t=15,b=35), plot_bgcolor="white", paper_bgcolor="white", showlegend=False, font=dict(family="Arial",size=11,color="#555"), xaxis=dict(title=None,showgrid=False,tickmode="linear",dtick=5,tickformat="d",range=[start_year,end_year]), yaxis=dict(title=None,showgrid=True,gridcolor="#D9D9D9",zeroline=True,zerolinecolor="#999",tickformat=","))
+        st.plotly_chart(fig,use_container_width=True,config={"displayModeBar":False})
+        latest = chart.sort_values("FYStartYear").iloc[-1]
+        fy = int(latest["FYStartYear"])
+        st.markdown(f"**₹ {latest[col]:,.0f} crore · FY {fy}–{str(fy+1)[-2:]} (latest available FY-end observation)**")
+        st.caption("Source: Measure of India compilation of RBI DBIE/CGA fiscal data · Annual fiscal-year-end value (March)")
 
-    return None
+    p3c1,p3c2=st.columns(2,gap="large")
+    with p3c1: p3_chart("Revenue receipts",P3_SERIES_MAP["Revenue receipts"])
+    with p3c2: p3_chart("Total expenditure",P3_SERIES_MAP["Total expenditure"])
+    p3c1,p3c2=st.columns(2,gap="large")
+    with p3c1: p3_chart("Fiscal deficit",P3_SERIES_MAP["Fiscal deficit"])
+    with p3c2: p3_chart("Capital expenditure",P3_SERIES_MAP["Capital expenditure"])
+    st.markdown("### Additional fiscal indicators")
+    p3c1,p3c2=st.columns(2,gap="large")
+    with p3c1: p3_chart("Revenue expenditure",P3_SERIES_MAP["Revenue expenditure"])
+    with p3c2: p3_chart("Interest payments",P3_SERIES_MAP["Interest payments"])
+    p3c1,p3c2=st.columns(2,gap="large")
+    with p3c1: p3_chart("Revenue deficit",P3_SERIES_MAP["Revenue deficit"])
+    with p3c2: p3_chart("Primary deficit",P3_SERIES_MAP["Primary deficit"])
 
-
-# ------------------------------------------------------------
-# CHART FUNCTION
-# ------------------------------------------------------------
-
-def p3_draw_chart(
-    title,
-    series_name,
-    subtitle
-):
-
-    st.markdown(
-        f"### {title}"
-    )
-
-    st.caption(
-        subtitle
-    )
-
-    series_column = (
-        p3_find_series(
-            series_name
-        )
-    )
-
-    if series_column is None:
-
-        st.warning(
-            "Series not found in the dataset."
-        )
-
-        return
-
-    # For every financial year,
-    # select the same month
-    chart_df = p3_data[
-        p3_data["CalendarMonth"]
-        == p3_month_number
-    ].copy()
-
-    chart_df = chart_df[
-        chart_df["FYStartYear"]
-        >= 2000
-    ]
-
-    chart_df = chart_df[
-        chart_df[series_column]
-        .notna()
-    ]
-
-    chart_df = chart_df.sort_values(
-        "FYStartYear"
-    )
-
-    if chart_df.empty:
-
-        st.warning(
-            "No historical observations "
-            "available for this month."
-        )
-
-        return
-
-    fig = go.Figure()
-
-    fig.add_trace(
-        go.Scatter(
-            x=chart_df[
-                "FYStartYear"
-            ],
-
-            y=chart_df[
-                series_column
-            ],
-
-            mode="lines",
-
-            line=dict(
-                color="#4A83D8",
-                width=2.5
-            ),
-
-            hovertemplate=(
-                "FY starting %{x}<br>"
-                "₹ crore: %{y:,.0f}"
-                "<extra></extra>"
-            )
-        )
-    )
-
-    # Selected FY marker
-    if (
-        not p3_selected_data.empty
-        and series_column
-        in p3_selected_data.columns
-    ):
-
-        selected_value = (
-            p3_selected_data[
-                series_column
-            ].iloc[0]
-        )
-
-        if pd.notna(
-            selected_value
-        ):
-
-            fig.add_trace(
-                go.Scatter(
-                    x=[
-                        p3_selected_start_year
-                    ],
-
-                    y=[
-                        selected_value
-                    ],
-
-                    mode="markers",
-
-                    marker=dict(
-                        color="#173F73",
-                        size=9
-                    ),
-
-                    name="Selected FY",
-
-                    hovertemplate=(
-                        "Selected FY<br>"
-                        "₹ crore: %{y:,.0f}"
-                        "<extra></extra>"
-                    )
-                )
-            )
-
-    fig.update_layout(
-        height=270,
-
-        margin=dict(
-            l=45,
-            r=15,
-            t=15,
-            b=40
-        ),
-
-        plot_bgcolor="white",
-
-        paper_bgcolor="white",
-
-        showlegend=False,
-
-        font=dict(
-            family="Arial",
-            size=11,
-            color="#555555"
-        ),
-
-        xaxis=dict(
-            title=None,
-
-            showgrid=False,
-
-            tickmode="linear",
-
-            dtick=5,
-
-            tickformat="d",
-
-            range=[
-                2000,
-                2027
-            ]
-        ),
-
-        yaxis=dict(
-            title=None,
-
-            showgrid=True,
-
-            gridcolor="#D9D9D9",
-
-            zeroline=True,
-
-            zerolinecolor="#999999",
-
-            tickformat=","
-        )
-    )
-
-    st.plotly_chart(
-        fig,
-        use_container_width=True,
-        config={
-            "displayModeBar": False
-        }
-    )
-
-    # Selected financial year value
-    if (
-        not p3_selected_data.empty
-        and series_column
-        in p3_selected_data.columns
-    ):
-
-        selected_value = (
-            p3_selected_data[
-                series_column
-            ].iloc[0]
-        )
-
-        if pd.notna(
-            selected_value
-        ):
-
-            st.markdown(
-                f"**₹ {selected_value:,.0f} crore "
-                f"· {p3_selected_fy} · "
-                f"{p3_selected_month}**"
-            )
-
-        else:
-
-            st.warning(
-                "No published observation for "
-                "this FY/month combination."
-            )
-
+    st.markdown("### Fiscal data table · FY-end (March)")
+    p3_table = p3_annual[["FinancialYear"] + [c for c in p3_data.columns if c in sum(P3_SERIES_MAP.values(),[]) and c in p3_annual.columns]].copy()
+    p3_table = p3_table.rename(columns={c:k for k, vals in P3_SERIES_MAP.items() for c in vals if c in p3_table.columns})
+    if not p3_table.empty:
+        st.dataframe(p3_table.sort_values("FinancialYear",ascending=False),use_container_width=True,hide_index=True)
+        st.download_button("📥 Download fiscal data CSV",p3_table.to_csv(index=False),"India_Public_Finances_FY_End.csv","text/csv",key="p3_csv")
     else:
-
-        st.warning(
-            "No observation available for "
-            "the selected financial year/month."
-        )
-
-    st.caption(
-        "Source: RBI DBIE fiscal data compilation · "
-        "Measure of India · ₹ crore"
-    )
-
-
-# ------------------------------------------------------------
-# CHART LAYOUT
-# ------------------------------------------------------------
-
-p3_col1, p3_col2 = st.columns(
-    2,
-    gap="large"
-)
-
-
-# REVENUE RECEIPTS
-with p3_col1:
-
-    p3_draw_chart(
-        title="Revenue receipts",
-        series_name=(
-            P3_SERIES_MAP[
-                "Revenue receipts"
-            ]
-        ),
-        subtitle=(
-            "₹ crore · cumulative from April"
-        )
-    )
-
-
-# TOTAL EXPENDITURE
-with p3_col2:
-
-    p3_draw_chart(
-        title="Total expenditure",
-        series_name=(
-            P3_SERIES_MAP[
-                "Total expenditure"
-            ]
-        ),
-        subtitle=(
-            "₹ crore · cumulative from April"
-        )
-    )
-
-
-# FISCAL DEFICIT
-with p3_col1:
-
-    p3_draw_chart(
-        title="Fiscal deficit",
-        series_name=(
-            P3_SERIES_MAP[
-                "Fiscal deficit"
-            ]
-        ),
-        subtitle=(
-            "₹ crore · cumulative from April"
-        )
-    )
-
-
-# CAPITAL EXPENDITURE
-with p3_col2:
-
-    p3_draw_chart(
-        title="Capital expenditure",
-        series_name=(
-            P3_SERIES_MAP[
-                "Capital expenditure"
-            ]
-        ),
-        subtitle=(
-            "₹ crore · cumulative from April"
-        )
-    )
-
-
-# ------------------------------------------------------------
-# ADDITIONAL FISCAL INDICATORS
-# ------------------------------------------------------------
-
-st.markdown("---")
-
-st.markdown(
-    "### Additional fiscal indicators"
-)
-
-p3_col1, p3_col2 = st.columns(
-    2,
-    gap="large"
-)
-
-
-with p3_col1:
-
-    p3_draw_chart(
-        title="Revenue expenditure",
-        series_name=(
-            P3_SERIES_MAP[
-                "Revenue expenditure"
-            ]
-        ),
-        subtitle=(
-            "₹ crore · cumulative from April"
-        )
-    )
-
-
-with p3_col2:
-
-    p3_draw_chart(
-        title="Interest payments",
-        series_name=(
-            P3_SERIES_MAP[
-                "Interest payments"
-            ]
-        ),
-        subtitle=(
-            "₹ crore · cumulative from April"
-        )
-    )
-
-
-with p3_col1:
-
-    p3_draw_chart(
-        title="Revenue deficit",
-        series_name=(
-            P3_SERIES_MAP[
-                "Revenue deficit"
-            ]
-        ),
-        subtitle=(
-            "₹ crore · cumulative from April"
-        )
-    )
-
-
-with p3_col2:
-
-    p3_draw_chart(
-        title="Primary deficit",
-        series_name=(
-            P3_SERIES_MAP[
-                "Primary deficit"
-            ]
-        ),
-        subtitle=(
-            "₹ crore · cumulative from April"
-        )
-    )
-
-
-# ------------------------------------------------------------
-# SELECTED PERIOD DATA TABLE
-# ------------------------------------------------------------
-
-st.markdown("---")
-
-st.markdown(
-    "### Selected period — data table"
-)
-
-if not p3_selected_data.empty:
-
-    p3_table_rows = []
-
-    for indicator, names in (
-        P3_SERIES_MAP.items()
-    ):
-
-        column_name = (
-            p3_find_series(
-                names
-            )
-        )
-
-        if column_name is None:
-
-            continue
-
-        value = (
-            p3_selected_data[
-                column_name
-            ].iloc[0]
-        )
-
-        if pd.notna(
-            value
-        ):
-
-            p3_table_rows.append(
-                {
-                    "Indicator": indicator,
-                    "Value (₹ crore)": value
-                }
-            )
-
-    if p3_table_rows:
-
-        p3_table = pd.DataFrame(
-            p3_table_rows
-        )
-
-        st.dataframe(
-            p3_table,
-            use_container_width=True,
-            hide_index=True
-        )
-
-        st.download_button(
-            "📥 Download selected fiscal data",
-
-            data=p3_table.to_csv(
-                index=False
-            ),
-
-            file_name=(
-                "India_Public_Finances_"
-                + p3_selected_fy
-                + "_"
-                + p3_selected_month
-                + ".csv"
-            ),
-
-            mime="text/csv",
-
-            key="p3_download"
-        )
-
-else:
-
-    st.info(
-        "The selected FY/month has no published observation."
-    )
-
-
-# ------------------------------------------------------------
-# HISTORICAL DATA TABLE
-# ------------------------------------------------------------
-
-st.markdown("---")
-
-st.markdown(
-    "### Historical fiscal data"
-)
-
-p3_historical_rows = []
-
-for index, row in p3_data.iterrows():
-
-    if (
-        row["CalendarMonth"]
-        != p3_month_number
-    ):
-
-        continue
-
-    historical_record = {
-        "Financial year": row[
-            "FinancialYear"
-        ],
-
-        "Month": p3_selected_month
-    }
-
-    for indicator, names in (
-        P3_SERIES_MAP.items()
-    ):
-
-        column_name = (
-            p3_find_series(
-                names
-            )
-        )
-
-        if (
-            column_name is not None
-            and pd.notna(
-                row[column_name]
-            )
-        ):
-
-            historical_record[
-                indicator
-            ] = row[
-                column_name
-            ]
-
-    p3_historical_rows.append(
-        historical_record
-    )
-
-
-if p3_historical_rows:
-
-    p3_historical_table = (
-        pd.DataFrame(
-            p3_historical_rows
-        )
-    )
-
-    st.dataframe(
-        p3_historical_table.sort_values(
-            "Financial year",
-            ascending=False
-        ),
-
-        use_container_width=True,
-
-        hide_index=True
-    )
-
-    st.download_button(
-        "📥 Download historical fiscal data",
-
-        data=(
-            p3_historical_table
-            .to_csv(
-                index=False
-            )
-        ),
-
-        file_name=(
-            "India_Public_Finances_"
-            + p3_selected_month
-            + "_Historical.csv"
-        ),
-
-        mime="text/csv",
-
-        key="p3_historical_download"
-    )
-
-
-# ------------------------------------------------------------
-# SOURCE / METHODOLOGY
-# ------------------------------------------------------------
-
-st.markdown("---")
-
-st.markdown(
-    "### Data source and methodology"
-)
-
-st.markdown("""
-**Primary underlying source:** Reserve Bank of India,
-Database on Indian Economy (DBIE), Union Government
-Accounts at a Glance, sourced from CGA releases.
-
-**Data access source:** Measure of India — a compilation
-of RBI DBIE fiscal data in a downloadable JSON format.
-
-**Coverage:** Historical monthly observations beginning
-in 2000, subject to missing observations in the source.
-
-**Units:** ₹ crore.
-
-**Frequency:** Monthly.
-
-**Transformation:** Fiscal figures are cumulative from
-April to the selected month of each financial year.
-The charts compare the same month across financial years.
-
-**Interpretation:** These are cumulative figures—not
-monthly standalone flows. For example, selecting July
-shows April through July cumulative figures.
-
-**Data quality:** Some historical months are marked
-missing by the compiler where source figures were
-repeated or failed reconciliation checks. Missing
-observations are not converted to zero.
+        st.info("No FY-end table data available in this date range.")
+
+    st.markdown("### Data source and methodology")
+    st.markdown(f"""
+**Data access source:** [Measure of India fiscal-data compilation]({P3_SOURCE_PAGE})  
+**Underlying official source:** [Controller General of Accounts (CGA)]({P3_OFFICIAL_SOURCE}) / Government of India fiscal releases  
+**Dataset vintage:** {p3_vintage}  
+**Latest source period:** {p3_latest_period}  
+**Frequency:** Monthly source data; dashboard charts use March observations (FY-end) where available.  
+**Units:** ₹ crore.  
+**Transformation:** Financial year is April–March. Since source values are cumulative from April, March is used to represent the full-year cumulative total. The Part 1 start/end-year controls filter the fiscal years by FY starting year. Missing observations are left missing; they are not interpolated or treated as zero.  
+**Important:** The dataset is a third-party compilation of official fiscal data, not a live CGA API. Verify a sample observation against the linked official CGA release for submission evidence.
 """)
+else:
+    st.info("Part 3 is unavailable because the fiscal dataset could not be loaded. Part 1 and Part 2 remain available.")
 
-st.markdown(
-    f"""
-**Data compilation source:** [Measure of India]({P3_SOURCE_PAGE})
+st.caption("India Economic Dashboard · Part 3 · Public finances and fiscal position")
 
-**Underlying official source:** [Reserve Bank of India]({P3_OFFICIAL_RBI})
+# ============================================================
+# PART 4 — INDIA: EXCHANGE RATES & EXTERNAL TRADE
+# Uses shared Part 1 year range. Exchange-rate quote convention:
+# INR per 1 USD / INR per 1 EUR (domestic currency per foreign currency).
+# ============================================================
 
-**Dataset vintage:** {p3_vintage}
+st.markdown("---")
+st.title("India · Exchange rates and external trade")
+st.caption("Historical annual indicators · Shared year range from Part 1")
 
-**Latest available period in dataset:** {p3_latest_period}
-"""
-)
+P4_WB_CODES = {
+    "USD/INR exchange rate": "PA.NUS.FCRF",  # INR per USD
+    "Exports of goods and services": "NE.EXP.GNFS.CD",  # current USD
+    "Imports of goods and services": "NE.IMP.GNFS.CD",  # current USD
+    "Trade balance (goods and services)": "NE.RSB.GNFS.CD"  # current USD
+}
+P4_WB_SOURCE = "https://api.worldbank.org/v2/country/IND/indicator/"
+P4_ECB_API = "https://data-api.ecb.europa.eu/service/data/EXR/A.INR.EUR.SP00.A?startPeriod=2000&endPeriod=2026&format=csvdata"
 
-st.caption(
-    "India Economic Dashboard · Part 3 · "
-    "Public finances and fiscal position"
-)
+@st.cache_data(ttl=86400)
+def p4_fetch_wb(code):
+    url = P4_WB_SOURCE + code
+    response = requests.get(url,params={"format":"json","date":f"{MIN_YEAR}:{MAX_YEAR}","per_page":1000},timeout=35)
+    response.raise_for_status()
+    payload=response.json()
+    if not isinstance(payload,list) or len(payload)<2 or payload[1] is None:
+        return pd.DataFrame(columns=["Year","Value"])
+    records=[{"Year":int(x["date"]),"Value":float(x["value"])} for x in payload[1] if x.get("value") is not None]
+    return pd.DataFrame(records).sort_values("Year") if records else pd.DataFrame(columns=["Year","Value"])
+
+@st.cache_data(ttl=86400)
+def p4_fetch_eur_inr():
+    # ECB annual reference rates: INR per EUR. Official ECB data portal CSV.
+    r=requests.get(P4_ECB_API,headers={"Accept":"text/csv","User-Agent":"IndiaEconomicDashboard/1.0"},timeout=35)
+    r.raise_for_status()
+    df=pd.read_csv(pd.io.common.StringIO(r.text))
+    if df.empty:
+        return pd.DataFrame(columns=["Year","Value"])
+    date_col=next((c for c in df.columns if c.strip().lower() in ("time_period","date","time")),None)
+    value_col=next((c for c in df.columns if c.strip().lower() in ("obs_value","value")),None)
+    if date_col is None or value_col is None:
+        return pd.DataFrame(columns=["Year","Value"])
+    df["Year"]=pd.to_datetime(df[date_col],errors="coerce").dt.year
+    df["Value"]=pd.to_numeric(df[value_col],errors="coerce")
+    return df[["Year","Value"]].dropna().groupby("Year",as_index=False).mean().sort_values("Year")
+
+p4_refresh=st.button("🔄 Refresh exchange-rate and trade data",key="p4_refresh")
+if p4_refresh:
+    p4_fetch_wb.clear()
+    p4_fetch_eur_inr.clear()
+    st.rerun()
+
+p4_datasets={}
+p4_errors={}
+for label,code in P4_WB_CODES.items():
+    try:
+        p4_datasets[label]=p4_fetch_wb(code)
+    except Exception as e:
+        p4_errors[label]=str(e)
+try:
+    p4_datasets["EUR/INR exchange rate"]=p4_fetch_eur_inr()
+except Exception as e:
+    p4_errors["EUR/INR exchange rate"]=str(e)
+
+p4_status=st.columns(2)
+p4_status[0].metric("Dashboard refresh",datetime.now().strftime("%d %b %Y · %H:%M:%S"))
+p4_latest_dates=[]
+for label,df in p4_datasets.items():
+    if not df.empty:
+        p4_latest_dates.append((label,int(df["Year"].max())))
+p4_status[1].metric("Latest observation across series",str(max([y for _,y in p4_latest_dates],default="Unavailable")))
+st.caption("Latest observation dates differ by series. The dashboard refresh time does not mean every indicator has data for the same year.")
+
+# Display 4 charts in a 2x2 layout, plus EUR/INR prominently.
+def p4_chart(label,subtitle,source,unit_format=None):
+    st.markdown(f"### {label}")
+    st.caption(subtitle)
+    df=p4_datasets.get(label,pd.DataFrame(columns=["Year","Value"]))
+    if df.empty:
+        err=p4_errors.get(label)
+        if err:
+            st.error(f"Data retrieval failed: {err}")
+        else:
+            st.info("No observations available for this series.")
+        return
+    chart=df[(df["Year"]>=start_year)&(df["Year"]<=end_year)].copy()
+    if chart.empty:
+        st.info(f"No published observations in the selected range ({start_year}–{end_year}).")
+        return
+    fig=go.Figure(go.Scatter(x=chart["Year"],y=chart["Value"],mode="lines",line=dict(color="#4A83D8",width=2.5),hovertemplate="Year: %{x}<br>Value: %{y:,.2f}<extra></extra>"))
+    ticks=list(range(start_year,end_year+1,5))
+    if end_year not in ticks:ticks.append(end_year)
+    fig.update_layout(height=280,margin=dict(l=50,r=10,t=15,b=35),plot_bgcolor="white",paper_bgcolor="white",showlegend=False,font=dict(family="Arial",size=11,color="#555"),xaxis=dict(title=None,showgrid=False,tickmode="array",tickvals=ticks,ticktext=[str(t) for t in ticks],range=[start_year,end_year]),yaxis=dict(title=None,showgrid=True,gridcolor="#D9D9D9",tickformat=unit_format or ","))
+    st.plotly_chart(fig,use_container_width=True,config={"displayModeBar":False})
+    latest=df.sort_values("Year").iloc[-1]
+    st.markdown(f"**{latest['Value']:,.2f} · {int(latest['Year'])}**")
+    st.caption(f"Source: {source} · Latest observation is {int(latest['Year'])}; chart filtered to {start_year}–{end_year}.")
+
+p4c1,p4c2=st.columns(2,gap="large")
+with p4c1:p4_chart("USD/INR exchange rate","Indian rupees per 1 U.S. dollar · Annual","World Bank WDI · Official exchange rate (PA.NUS.FCRF)",",.2f")
+with p4c2:p4_chart("EUR/INR exchange rate","Indian rupees per 1 euro · Annual reference rate","European Central Bank · INR per EUR",",.2f")
+p4c1,p4c2=st.columns(2,gap="large")
+with p4c1:p4_chart("Exports of goods and services","Current U.S. dollars · Annual","World Bank WDI · NE.EXP.GNFS.CD",",.2f")
+with p4c2:p4_chart("Imports of goods and services","Current U.S. dollars · Annual","World Bank WDI · NE.IMP.GNFS.CD",",.2f")
+p4c1,p4c2=st.columns(2,gap="large")
+with p4c1:p4_chart("Trade balance (goods and services)","Current U.S. dollars · Annual · Positive = surplus; negative = deficit","World Bank WDI · NE.RSB.GNFS.CD",",.2f")
+with p4c2:
+    st.markdown("### Exchange-rate quotation convention")
+    st.write("Both exchange-rate charts are quoted as **Indian rupees per one unit of foreign currency** (INR/USD and INR/EUR). A rising rate means the rupee depreciates against that currency; a falling rate means it appreciates, all else equal.")
+    st.markdown("### Data sources")
+    st.markdown("- [World Bank WDI – India](https://data.worldbank.org/country/india)\n- [World Bank official exchange rate indicator](https://data.worldbank.org/indicator/PA.NUS.FCRF?locations=IN)\n- [ECB Data Portal](https://data.ecb.europa.eu/) – EUR/INR reference rate")
+
+st.markdown("### Part 4 data table")
+p4_table_parts=[]
+for name,df in p4_datasets.items():
+    if not df.empty:
+        f=df[(df["Year"]>=start_year)&(df["Year"]<=end_year)].copy()
+        if not f.empty:
+            f["Indicator"]=name
+            p4_table_parts.append(f[["Indicator","Year","Value"]])
+if p4_table_parts:
+    p4_table=pd.concat(p4_table_parts,ignore_index=True).sort_values(["Indicator","Year"])
+    st.dataframe(p4_table,use_container_width=True,hide_index=True)
+    st.download_button("📥 Download Part 4 data CSV",p4_table.to_csv(index=False),"India_Exchange_Rates_External_Trade.csv","text/csv",key="p4_download")
+
+st.markdown("### Data notes")
+st.markdown("""\
+- **USD/INR:** annual official exchange rate, quoted INR per USD, from World Bank WDI.
+- **EUR/INR:** ECB annual reference-rate series, quoted INR per EUR.
+- **Exports/imports/trade balance:** current USD, annual national-accounts series from World Bank WDI; these are goods and services, not merchandise-only customs trade.
+- Historical series are shown only where source observations exist. No values are invented, interpolated, or extrapolated.
+- Latest observation date is reported per series in chart captions; refresh timestamp indicates when the app last fetched data.
+""")
+st.caption("India Economic Dashboard · Part 4 · Exchange rates and external trade")
