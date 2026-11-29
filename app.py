@@ -1443,7 +1443,8 @@ st.caption("India Economic Dashboard · Part 3 · Public finances and fiscal pos
 
 # ============================================================
 # PART 4 — INDIA: EXCHANGE RATES & EXTERNAL TRADE
-# Shared calendar-year range. EUR/INR uses the correct ECB annual series key.
+# Exchange rates now use RBI/FBIL reference rates (daily observations)
+# rather than World Bank/ECB rates, which caused the discrepancies.
 # ============================================================
 
 st.markdown("---")
@@ -1451,14 +1452,17 @@ st.title("India · Exchange rates and external trade")
 st.caption("Historical annual indicators · Shared year range from Part 1")
 
 P4_WB_CODES = {
-    "USD/INR exchange rate": "PA.NUS.FCRF",
     "Exports of goods and services": "NE.EXP.GNFS.CD",
     "Imports of goods and services": "NE.IMP.GNFS.CD",
     "Trade balance (goods and services)": "NE.RSB.GNFS.CD"
 }
 P4_WB_SOURCE = "https://api.worldbank.org/v2/country/IND/indicator/"
-P4_ECB_ANNUAL_API = "https://data-api.ecb.europa.eu/service/data/EXR/A.INR.EUR.SP00.A?startPeriod=2000&endPeriod=2026&format=csvdata"
-P4_ECB_MONTHLY_API = "https://data-api.ecb.europa.eu/service/data/EXR/M.INR.EUR.SP00.A?startPeriod=2000-01&endPeriod=2026-12&format=csvdata"
+# Daily reference-rate archive compiled from RBI Reference Rate Archive (1998–2018)
+# and FBIL reference rates (2018 onward); RBI publishes FBIL reference rates.
+P4_RBI_LONG_CSV = "https://raw.githubusercontent.com/the-solipsist/rbi-forex-reference-rates/main/rbi_forex_reference_rates_long.csv"
+P4_RBI_OFFICIAL_PAGE = "https://www.rbi.org.in/Scripts/PublicationsView.aspx?id=24048"
+P4_RBI_ARCHIVE = "https://www.rbi.org.in/Scripts/ReferenceRateArchive.aspx"
+P4_RBI_ARCHIVE_DATASET_INFO = "https://github.com/the-solipsist/rbi-forex-reference-rates"
 
 @st.cache_data(ttl=86400)
 def p4_fetch_wb(code):
@@ -1472,116 +1476,147 @@ def p4_fetch_wb(code):
     return pd.DataFrame(records).sort_values("Year") if records else pd.DataFrame(columns=["Year","Value"])
 
 @st.cache_data(ttl=86400)
-def p4_fetch_eur_inr():
-    # First try ECB annual average series. Its exact series key is A.INR.EUR.SP00.A.
-    # If annual CSV is temporarily unavailable, aggregate official monthly ECB values.
-    errors=[]
-    for url, frequency in [(P4_ECB_ANNUAL_API,"annual"),(P4_ECB_MONTHLY_API,"monthly")]:
-        try:
-            response=requests.get(url,headers={"Accept":"text/csv","User-Agent":"IndiaEconomicDashboard/1.0"},timeout=35)
-            response.raise_for_status()
-            csv_text=response.text
-            df=pd.read_csv(pd.io.common.StringIO(csv_text))
-            if df.empty:
-                continue
-            date_col=next((c for c in df.columns if c.strip().upper() in ("TIME_PERIOD","TIME","DATE")),None)
-            value_col=next((c for c in df.columns if c.strip().upper() in ("OBS_VALUE","VALUE")),None)
-            if date_col is None or value_col is None:
-                raise ValueError(f"ECB CSV columns not recognized: {list(df.columns)}")
-            period=df[date_col].astype(str)
-            df["Year"]=pd.to_numeric(period.str.slice(0,4),errors="coerce")
-            df["Value"]=pd.to_numeric(df[value_col],errors="coerce")
-            df=df[["Year","Value"]].dropna()
-            if frequency=="monthly":
-                df=df.groupby("Year",as_index=False)["Value"].mean()
-            else:
-                df=df.groupby("Year",as_index=False)["Value"].mean()
-            if not df.empty:
-                df["SourceFrequency"]=frequency
-                return df.sort_values("Year")
-        except Exception as exc:
-            errors.append(f"{frequency}: {exc}")
-    raise RuntimeError("ECB EUR/INR annual and monthly series failed. " + " | ".join(errors))
+def p4_fetch_rbi_annual_rates():
+    """Fetch daily RBI/FBIL reference-rate archive and calculate calendar-year averages.
+    For the current year, this is a year-to-date average, not a full-year average.
+    """
+    response = requests.get(P4_RBI_LONG_CSV, headers={"User-Agent":"IndiaEconomicDashboard/1.0"}, timeout=45)
+    response.raise_for_status()
+    raw = pd.read_csv(pd.io.common.StringIO(response.text))
+    required = {"date", "currency", "rate"}
+    if not required.issubset(set(raw.columns)):
+        raise ValueError(f"RBI/FBIL archive CSV schema unexpected: {list(raw.columns)}")
+    raw["Date"] = pd.to_datetime(raw["date"], errors="coerce")
+    raw["Year"] = raw["Date"].dt.year
+    raw["Currency"] = raw["currency"].astype(str).str.upper().str.strip()
+    raw["Value"] = pd.to_numeric(raw["rate"], errors="coerce")
+    raw = raw.dropna(subset=["Date", "Year", "Value"])
+    raw = raw[raw["Currency"].isin(["USD", "EUR"])]
+    annual = raw.groupby(["Currency", "Year"], as_index=False).agg(Value=("Value", "mean"), Days=("Value", "count"))
+    annual["Year"] = annual["Year"].astype(int)
+    annual["Value"] = annual["Value"].astype(float)
+    annual["PartialYear"] = annual["Year"] == datetime.now().year
+    annual["SourceFrequency"] = "Average of daily RBI/FBIL reference rates"
+    usd = annual[annual["Currency"] == "USD"][["Year","Value","Days","PartialYear","SourceFrequency"]].sort_values("Year")
+    eur = annual[annual["Currency"] == "EUR"][["Year","Value","Days","PartialYear","SourceFrequency"]].sort_values("Year")
+    if usd.empty or eur.empty:
+        raise ValueError("RBI/FBIL archive returned no USD or EUR rates")
+    latest_daily = raw.sort_values("Date").groupby("Currency", as_index=False).tail(1)[["Date","Currency","Value"]]
+    return usd, eur, latest_daily
 
-if st.button("🔄 Refresh exchange-rate and trade data",key="p4_refresh"):
+if st.button("🔄 Refresh exchange-rate and trade data", key="p4_refresh"):
     p4_fetch_wb.clear()
-    p4_fetch_eur_inr.clear()
+    p4_fetch_rbi_annual_rates.clear()
     st.rerun()
 
-p4_datasets={}
-p4_errors={}
-for label,code in P4_WB_CODES.items():
+p4_datasets = {}
+p4_errors = {}
+for label, code in P4_WB_CODES.items():
     try:
-        p4_datasets[label]=p4_fetch_wb(code)
+        p4_datasets[label] = p4_fetch_wb(code)
     except Exception as e:
-        p4_errors[label]=str(e)
+        p4_errors[label] = str(e)
+
 try:
-    p4_datasets["EUR/INR exchange rate"]=p4_fetch_eur_inr()
+    p4_usd_rbi, p4_eur_rbi, p4_latest_daily = p4_fetch_rbi_annual_rates()
+    p4_datasets["USD/INR exchange rate"] = p4_usd_rbi
+    p4_datasets["EUR/INR exchange rate"] = p4_eur_rbi
 except Exception as e:
-    p4_errors["EUR/INR exchange rate"]=str(e)
+    p4_errors["USD/INR exchange rate"] = str(e)
+    p4_errors["EUR/INR exchange rate"] = str(e)
 
-p4_status=st.columns(2)
-p4_status[0].metric("Dashboard refresh",datetime.now().strftime("%d %b %Y · %H:%M:%S"))
-p4_latest_years=[int(df["Year"].max()) for df in p4_datasets.values() if not df.empty]
-p4_status[1].metric("Latest observation across series",str(max(p4_latest_years,default="Unavailable")))
-st.caption("Latest observation year differs by indicator. Dashboard refresh time is not the observation date.")
+p4_status = st.columns(2)
+p4_status[0].metric("Dashboard refresh", datetime.now().strftime("%d %b %Y · %H:%M:%S"))
+p4_latest_years = [int(df["Year"].max()) for df in p4_datasets.values() if not df.empty]
+p4_status[1].metric("Latest observation across series", str(max(p4_latest_years, default="Unavailable")))
+st.caption("Exchange-rate charts show annual averages of daily RBI/FBIL reference rates. The latest exact daily reference rates are displayed separately below; current-year chart averages are year-to-date.")
+if "p4_latest_daily" in locals() and not p4_latest_daily.empty:
+    latest_usd = p4_latest_daily[p4_latest_daily["Currency"] == "USD"].iloc[-1]
+    latest_eur = p4_latest_daily[p4_latest_daily["Currency"] == "EUR"].iloc[-1]
+    exact_cols = st.columns(2)
+    exact_cols[0].metric("Latest RBI/FBIL USD/INR reference rate", f"₹{latest_usd['Value']:,.4f}", f"As of {latest_usd['Date'].strftime('%d %b %Y')}")
+    exact_cols[1].metric("Latest RBI/FBIL EUR/INR reference rate", f"₹{latest_eur['Value']:,.4f}", f"As of {latest_eur['Date'].strftime('%d %b %Y')}")
 
-def p4_chart(label,subtitle,source,unit_format=None):
+def p4_chart(label, subtitle, source, unit_format=None):
     st.markdown(f"### {label}")
     st.caption(subtitle)
-    df=p4_datasets.get(label,pd.DataFrame(columns=["Year","Value"]))
+    df = p4_datasets.get(label, pd.DataFrame(columns=["Year","Value"]))
     if df.empty:
-        err=p4_errors.get(label)
+        err = p4_errors.get(label)
         if err:
             st.error(f"Data retrieval failed for this indicator: {err}")
         else:
             st.info("No source observations are available for this indicator.")
         return
-    chart=df[(df["Year"]>=start_year)&(df["Year"]<=end_year)].copy()
+    chart = df[(df["Year"] >= start_year) & (df["Year"] <= end_year)].copy()
     if chart.empty:
         st.info(f"No observations available in selected calendar-year range ({start_year}–{end_year}).")
         return
-    fig=go.Figure(go.Scatter(x=chart["Year"],y=chart["Value"],mode="lines",line=dict(color="#4A83D8",width=2.5),hovertemplate="Year: %{x}<br>Value: %{y:,.2f}<extra></extra>"))
-    ticks=list(range(start_year,end_year+1,5))
-    if end_year not in ticks:ticks.append(end_year)
-    fig.update_layout(height=280,margin=dict(l=50,r=10,t=15,b=35),plot_bgcolor="white",paper_bgcolor="white",showlegend=False,font=dict(family="Arial",size=11,color="#555"),xaxis=dict(title=None,showgrid=False,tickmode="array",tickvals=ticks,ticktext=[str(t) for t in ticks],range=[start_year,end_year]),yaxis=dict(title=None,showgrid=True,gridcolor="#D9D9D9",tickformat=unit_format or ","))
-    st.plotly_chart(fig,use_container_width=True,config={"displayModeBar":False})
-    latest=df.sort_values("Year").iloc[-1]
-    st.markdown(f"**{latest['Value']:,.2f} · {int(latest['Year'])}**")
-    st.caption(f"Source: {source} · Latest observation: {int(latest['Year'])}; chart range: {start_year}–{end_year}.")
+    partial_col = "PartialYear" in chart.columns
+    chart = chart.sort_values("Year")
+    hover_extra = ""
+    if "Days" in chart.columns:
+        hover_extra = "<br>Daily observations averaged: %{customdata}"
+    customdata = chart["Days"] if "Days" in chart.columns else None
+    fig = go.Figure(go.Scatter(x=chart["Year"], y=chart["Value"], mode="lines", line=dict(color="#4A83D8", width=2.5), customdata=customdata, hovertemplate="Year: %{x}<br>Annual average: %{y:,.4f}" + hover_extra + "<extra></extra>"))
+    ticks = list(range(start_year, end_year + 1, 5))
+    if end_year not in ticks:
+        ticks.append(end_year)
+    fig.update_layout(height=280, margin=dict(l=50,r=10,t=15,b=35), plot_bgcolor="white", paper_bgcolor="white", showlegend=False, font=dict(family="Arial",size=11,color="#555"), xaxis=dict(title=None,showgrid=False,tickmode="array",tickvals=ticks,ticktext=[str(t) for t in ticks],range=[start_year,end_year]), yaxis=dict(title=None,showgrid=True,gridcolor="#D9D9D9",tickformat=unit_format or ","))
+    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar":False})
+    latest = chart.iloc[-1]
+    year_label = f"{int(latest['Year'])} YTD" if partial_col and bool(latest.get("PartialYear",False)) else str(int(latest["Year"]))
+    st.markdown(f"**{latest['Value']:,.4f} · {year_label}**")
+    if "Days" in latest.index:
+        latest_days = int(latest["Days"])
+        source_detail = f"Daily RBI/FBIL reference rates · Annual average based on {latest_days} observations"
+    else:
+        source_detail = source
+    st.caption(f"Source: {source_detail} · Latest observation: {year_label}; chart range: {start_year}–{end_year}.")
 
-p4c1,p4c2=st.columns(2,gap="large")
-with p4c1:p4_chart("USD/INR exchange rate","Indian rupees per 1 U.S. dollar · Annual","World Bank WDI · Official exchange rate (PA.NUS.FCRF)",",.2f")
-with p4c2:p4_chart("EUR/INR exchange rate","Indian rupees per 1 euro · Annual average","European Central Bank · Annual INR per EUR reference rate (EXR.A.INR.EUR.SP00.A)",",.2f")
-p4c1,p4c2=st.columns(2,gap="large")
-with p4c1:p4_chart("Exports of goods and services","Current U.S. dollars · Annual","World Bank WDI · NE.EXP.GNFS.CD",",.2f")
-with p4c2:p4_chart("Imports of goods and services","Current U.S. dollars · Annual","World Bank WDI · NE.IMP.GNFS.CD",",.2f")
-p4c1,p4c2=st.columns(2,gap="large")
-with p4c1:p4_chart("Trade balance (goods and services)","Current U.S. dollars · Annual · Positive = surplus; negative = deficit","World Bank WDI · NE.RSB.GNFS.CD",",.2f")
+p4c1, p4c2 = st.columns(2, gap="large")
+with p4c1:
+    p4_chart("USD/INR exchange rate", "Indian rupees per 1 U.S. dollar · Annual average of daily RBI/FBIL reference rates", "RBI/FBIL reference rates", ",.4f")
+with p4c2:
+    p4_chart("EUR/INR exchange rate", "Indian rupees per 1 euro · Annual average of daily RBI/FBIL reference rates", "RBI/FBIL reference rates", ",.4f")
+p4c1, p4c2 = st.columns(2, gap="large")
+with p4c1:
+    p4_chart("Exports of goods and services", "Current U.S. dollars · Annual", "World Bank WDI · NE.EXP.GNFS.CD", ",.2f")
+with p4c2:
+    p4_chart("Imports of goods and services", "Current U.S. dollars · Annual", "World Bank WDI · NE.IMP.GNFS.CD", ",.2f")
+p4c1, p4c2 = st.columns(2, gap="large")
+with p4c1:
+    p4_chart("Trade balance (goods and services)", "Current U.S. dollars · Annual · Positive = surplus; negative = deficit", "World Bank WDI · NE.RSB.GNFS.CD", ",.2f")
 with p4c2:
     st.markdown("### Exchange-rate quotation convention")
     st.write("Both exchange-rate charts are quoted as Indian rupees per one unit of foreign currency (INR/USD and INR/EUR). A rising rate means the rupee depreciates against that currency; a falling rate means it appreciates, all else equal.")
     st.markdown("### Data sources")
-    st.markdown("- [World Bank WDI – India](https://data.worldbank.org/country/india)\n- [World Bank official exchange rate indicator](https://data.worldbank.org/indicator/PA.NUS.FCRF?locations=IN)\n- [ECB annual EUR/INR series](https://data.ecb.europa.eu/data/data/datasets/EXR) — series EXR.A.INR.EUR.SP00.A")
+    st.markdown(f"""- [RBI daily exchange-rate publication]({P4_RBI_OFFICIAL_PAGE}) — daily reference rates in ₹ per unit of foreign currency.
+- [RBI Reference Rate Archive]({P4_RBI_ARCHIVE})
+- [RBI/FBIL historical daily archive and methodology]({P4_RBI_ARCHIVE_DATASET_INFO}) — compiled daily observations used to calculate annual averages.
+- [World Bank WDI – India](https://data.worldbank.org/country/india) — external trade series.""")
 
 st.markdown("### Part 4 data table")
-p4_table_parts=[]
-for name,df in p4_datasets.items():
+p4_table_parts = []
+for name, df in p4_datasets.items():
     if not df.empty:
-        f=df[(df["Year"]>=start_year)&(df["Year"]<=end_year)].copy()
+        f = df[(df["Year"] >= start_year) & (df["Year"] <= end_year)].copy()
         if not f.empty:
-            f["Indicator"]=name
-            p4_table_parts.append(f[["Indicator","Year","Value"]])
+            f["Indicator"] = name
+            if "PartialYear" in f.columns:
+                f["Observation period"] = f.apply(lambda r: f"{int(r['Year'])} YTD" if bool(r["PartialYear"]) else str(int(r["Year"])), axis=1)
+            else:
+                f["Observation period"] = f["Year"].astype(int).astype(str)
+            p4_table_parts.append(f[["Indicator","Observation period","Year","Value"]])
 if p4_table_parts:
-    p4_table=pd.concat(p4_table_parts,ignore_index=True).sort_values(["Indicator","Year"])
-    st.dataframe(p4_table,use_container_width=True,hide_index=True)
-    st.download_button("📥 Download Part 4 data CSV",p4_table.to_csv(index=False),"India_Exchange_Rates_External_Trade.csv","text/csv",key="p4_download")
+    p4_table = pd.concat(p4_table_parts, ignore_index=True).sort_values(["Indicator","Year"])
+    st.dataframe(p4_table, use_container_width=True, hide_index=True)
+    st.download_button("📥 Download Part 4 data CSV", p4_table.to_csv(index=False), "India_Exchange_Rates_External_Trade.csv", "text/csv", key="p4_download")
 else:
     st.info("No observations were returned for Part 4 in the selected date range.")
 
 st.markdown("### Data notes")
-st.markdown("""- **USD/INR:** annual official exchange rate, quoted INR per USD, from World Bank WDI.
-- **EUR/INR:** annual ECB reference-rate average, quoted INR per EUR. If annual data retrieval fails, the dashboard falls back to averaging monthly ECB observations for each calendar year.
+st.markdown("""- **USD/INR and EUR/INR:** calculated from daily RBI/FBIL reference rates (INR per one unit of currency), using calendar-year averages. The current year is a year-to-date average, not a full-year average. Daily observations are retained in the source archive; the chart shows annual averages.
 - **Exports/imports/trade balance:** current USD, annual national-accounts series from World Bank WDI; goods and services combined, not merchandise-only customs trade.
 - Historical series are shown only where observations exist. No values are invented, interpolated, or extrapolated.
 - Observation year and dashboard refresh time are shown separately.
