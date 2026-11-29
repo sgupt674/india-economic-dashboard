@@ -1303,10 +1303,10 @@ and Reserve Requirements]({RBI_RATE_SOURCE})
 st.caption(
     "Part 2 · India Economic Dashboard · International Finance Project"
 )
-# =========================================================
+# ============================================================
 # PART 3 — INDIA: PUBLIC FINANCES & FISCAL POSITION
-# REPLACE THE PREVIOUS PART 3 COMPLETELY
-# =========================================================
+# REPLACEMENT VERSION — USES JSON DATA SOURCE
+# ============================================================
 
 import streamlit as st
 import pandas as pd
@@ -1319,482 +1319,1048 @@ st.markdown("---")
 st.title("India · Public finances and fiscal position")
 
 st.caption(
-    "Source: Controller General of Accounts (CGA) · "
-    "Ministry of Finance, Government of India"
+    "Source: RBI DBIE fiscal data compilation · "
+    "Measure of India · Government of India fiscal accounts"
 )
 
-# -----------------------------
-# FINANCIAL YEAR + MONTH
-# -----------------------------
+# ------------------------------------------------------------
+# DATA SOURCE
+# ------------------------------------------------------------
 
-fy_options = [
-    f"{y}-{str(y+1)[-2:]}"
-    for y in range(2015, 2027)
+P3_JSON_URL = (
+    "https://measure.thisindianlife.today/data/"
+    "public-finance-centre-monthly.json"
+)
+
+P3_SOURCE_PAGE = (
+    "https://measure.thisindianlife.today/data/"
+    "public-finance-centre-monthly/"
+)
+
+P3_OFFICIAL_RBI = (
+    "https://www.rbi.org.in/"
+)
+
+# ------------------------------------------------------------
+# MONTHS
+# ------------------------------------------------------------
+
+P3_MONTHS = [
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+    "January",
+    "February",
+    "March"
 ]
 
-selected_fy = st.selectbox(
-    "Financial year",
-    fy_options,
-    index=len(fy_options)-1,
-    key="p3_fy"
-)
+P3_MONTH_NUMBER = {
+    month: number
+    for number, month in enumerate(
+        P3_MONTHS,
+        start=4
+    )
+}
 
-month_options = [
-    "April", "May", "June", "July",
-    "August", "September", "October",
-    "November", "December", "January",
-    "February", "March"
-]
+# January-March are calendar year after FY start
+for month, number in {
+    "January": 1,
+    "February": 2,
+    "March": 3
+}.items():
 
-selected_month = st.selectbox(
-    "Month",
-    month_options,
-    index=7,
-    key="p3_month"
-)
+    P3_MONTH_NUMBER[month] = number
 
-refresh_cga = st.button(
-    "🔄 Refresh CGA data",
+
+# ------------------------------------------------------------
+# DATA FETCH
+# ------------------------------------------------------------
+
+@st.cache_data(ttl=21600)
+def p3_fetch_data():
+
+    response = requests.get(
+        P3_JSON_URL,
+        timeout=30,
+        headers={
+            "User-Agent": (
+                "Mozilla/5.0 "
+                "IndiaEconomicDashboard/1.0"
+            )
+        }
+    )
+
+    response.raise_for_status()
+
+    raw = response.json()
+
+    dates = pd.to_datetime(
+        raw.get("dates", []),
+        errors="coerce"
+    )
+
+    series_data = raw.get(
+        "series",
+        {}
+    )
+
+    data = pd.DataFrame(
+        {
+            "Date": dates
+        }
+    )
+
+    for series_key, series_info in (
+        series_data.items()
+    ):
+
+        values = series_info.get(
+            "data",
+            []
+        )
+
+        # Align series data with dates
+        if len(values) == len(dates):
+
+            data[series_key] = values
+
+    data["CalendarYear"] = (
+        data["Date"].dt.year
+    )
+
+    data["CalendarMonth"] = (
+        data["Date"].dt.month
+    )
+
+    # Determine financial year
+    data["FYStartYear"] = (
+        data["CalendarYear"]
+    )
+
+    data.loc[
+        data["CalendarMonth"] <= 3,
+        "FYStartYear"
+    ] = (
+        data.loc[
+            data["CalendarMonth"] <= 3,
+            "CalendarYear"
+        ]
+        - 1
+    )
+
+    data["FinancialYear"] = (
+        data["FYStartYear"].astype(str)
+        + "-"
+        + (
+            data["FYStartYear"] + 1
+        ).astype(str).str[-2:]
+    )
+
+    return data, raw
+
+
+# ------------------------------------------------------------
+# REFRESH CONTROL
+# ------------------------------------------------------------
+
+p3_refresh = st.button(
+    "🔄 Refresh public finance data",
     key="p3_refresh"
 )
 
-if refresh_cga:
-    st.cache_data.clear()
+if p3_refresh:
+
+    p3_fetch_data.clear()
+
     st.rerun()
 
 
-# -----------------------------
-# URL BUILDER
-# -----------------------------
+# ------------------------------------------------------------
+# LOAD DATA
+# ------------------------------------------------------------
 
-def cga_get_report_url(financial_year, month):
+try:
 
-    start_year = int(
-        financial_year.split("-")[0]
-    )
+    with st.spinner(
+        "Retrieving public finance data..."
+    ):
 
-    month_number = (
-        month_options.index(month) + 1
-    )
-
-    if month_number >= 4:
-
-        calendar_year = start_year
-
-    else:
-
-        calendar_year = start_year + 1
-
-    month_folder = (
-        f"{month_number:02d}"
-        f"{calendar_year}"
-    )
-
-    fy_code = (
-        str(start_year)[-2:]
-        + str(start_year + 1)[-2:]
-    )
-
-    url = (
-        "https://cga.nic.in/writereaddata/MonthAccount/"
-        + month_folder
-        + "/DATA"
-        + fy_code
-        + ".htm"
-    )
-
-    return url
-
-
-# -----------------------------
-# DATA RETRIEVAL
-# -----------------------------
-
-@st.cache_data(ttl=3600)
-def cga_fetch_month(financial_year, month):
-
-    report_url = cga_get_report_url(
-        financial_year,
-        month
-    )
-
-    try:
-
-        response = requests.get(
-            report_url,
-            timeout=15,
-            headers={
-                "User-Agent": "Mozilla/5.0"
-            }
+        p3_data, p3_raw = (
+            p3_fetch_data()
         )
 
-        response.raise_for_status()
+    p3_meta = p3_raw.get(
+        "meta",
+        {}
+    )
 
-        tables = pd.read_html(
-            response.text
-        )
-
-        if not tables:
-
-            return (
-                pd.DataFrame(),
-                report_url,
-                "No tables found in the CGA report."
-            )
-
-        extracted_rows = []
-
-        for table in tables:
-
-            table = table.fillna("")
-
-            for _, row in table.iterrows():
-
-                row_values = [
-                    str(x).strip()
-                    for x in row.values
-                ]
-
-                row_text = " ".join(
-                    row_values
-                ).lower()
-
-                # Relevant fiscal indicators
-                if not any(
-                    keyword in row_text
-                    for keyword in [
-                        "revenue receipts",
-                        "tax revenue",
-                        "non-tax revenue",
-                        "revenue expenditure",
-                        "capital expenditure",
-                        "total expenditure",
-                        "fiscal deficit",
-                        "revenue deficit",
-                        "primary deficit",
-                        "interest payments"
-                    ]
-                ):
-                    continue
-
-                numeric_values = []
-
-                for value in row_values:
-
-                    cleaned = (
-                        value.replace(",", "")
-                        .replace("%", "")
-                        .replace("₹", "")
-                        .strip()
-                    )
-
-                    try:
-
-                        numeric_values.append(
-                            float(cleaned)
-                        )
-
-                    except:
-
-                        continue
-
-                if len(numeric_values) >= 2:
-
-                    extracted_rows.append({
-                        "Indicator": row_values[0],
-                        "Values": numeric_values,
-                        "Raw row": row_values
-                    })
-
-        if not extracted_rows:
-
-            return (
-                pd.DataFrame(),
-                report_url,
-                "The CGA page loaded, but indicator rows "
-                "could not be identified."
-            )
-
-        # Select the cumulative actual value.
-        # CGA table layout generally places:
-        # Budget estimate -> Actuals -> % of BE -> Previous year %
-        results = []
-
-        for item in extracted_rows:
-
-            values = item["Values"]
-
-            actual_value = (
-                values[1]
-                if len(values) >= 2
-                else None
-            )
-
-            if actual_value is not None:
-
-                results.append({
-                    "Indicator": item["Indicator"],
-                    "Cumulative actual (₹ crore)": actual_value
-                })
-
-        df = pd.DataFrame(
-            results
-        )
-
-        return (
-            df,
-            report_url,
-            None
-        )
-
-    except requests.exceptions.Timeout:
-
-        return (
-            pd.DataFrame(),
-            report_url,
-            "CGA timed out while responding. "
-            "Please try refreshing later."
-        )
-
-    except Exception as e:
-
-        return (
-            pd.DataFrame(),
-            report_url,
-            str(e)
-        )
-
-
-# -----------------------------
-# LOAD ONLY THE SELECTED REPORT
-# -----------------------------
-
-with st.spinner(
-    f"Loading CGA report for {selected_month} {selected_fy}..."
-):
-
-    cga_df, cga_url, cga_error = (
-        cga_fetch_month(
-            selected_fy,
-            selected_month
+    p3_latest_period = (
+        p3_meta.get(
+            "latestPeriod",
+            "Unknown"
         )
     )
 
+    p3_vintage = (
+        p3_meta.get(
+            "vintage",
+            "Unknown"
+        )
+    )
 
-# -----------------------------
-# STATUS
-# -----------------------------
+    st.success(
+        "Fiscal data loaded successfully."
+    )
 
-if cga_error:
+except Exception as e:
 
     st.error(
-        "Data retrieval failed: "
-        + cga_error
+        "Unable to retrieve public finance data: "
+        + str(e)
     )
 
     st.markdown(
-        f"[Open official CGA report]({cga_url})"
+        f"[Open data source]({P3_SOURCE_PAGE})"
+    )
+
+    st.stop()
+
+
+# ------------------------------------------------------------
+# STATUS INFORMATION
+# ------------------------------------------------------------
+
+p3_status_col1, p3_status_col2, p3_status_col3 = (
+    st.columns(3)
+)
+
+with p3_status_col1:
+
+    st.metric(
+        "Latest data period",
+        p3_latest_period
+    )
+
+with p3_status_col2:
+
+    st.metric(
+        "Dataset vintage",
+        p3_vintage
+    )
+
+with p3_status_col3:
+
+    st.metric(
+        "Dashboard refresh",
+        datetime.now().strftime(
+            "%d %b %Y · %H:%M:%S"
+        )
+    )
+
+st.caption(
+    "Dashboard refresh time is separate from the "
+    "latest observation date available in the dataset."
+)
+
+
+# ------------------------------------------------------------
+# FINANCIAL YEAR SELECTOR
+# ------------------------------------------------------------
+
+p3_available_fy = sorted(
+    p3_data[
+        p3_data["FYStartYear"] >= 2000
+    ]["FYStartYear"]
+    .dropna()
+    .astype(int)
+    .unique()
+)
+
+p3_fy_options = [
+    f"{year}-{str(year + 1)[-2:]}"
+    for year in p3_available_fy
+]
+
+p3_latest_fy = (
+    p3_data["FYStartYear"]
+    .max()
+)
+
+p3_latest_fy_label = (
+    f"{int(p3_latest_fy)}-"
+    f"{str(int(p3_latest_fy) + 1)[-2:]}"
+)
+
+p3_default_fy_index = (
+    p3_fy_options.index(
+        p3_latest_fy_label
+    )
+    if p3_latest_fy_label
+    in p3_fy_options
+    else len(p3_fy_options) - 1
+)
+
+p3_col1, p3_col2 = st.columns(
+    2
+)
+
+with p3_col1:
+
+    p3_selected_fy = st.selectbox(
+        "Financial year",
+        options=p3_fy_options,
+        index=p3_default_fy_index,
+        key="p3_financial_year"
+    )
+
+with p3_col2:
+
+    p3_selected_month = st.selectbox(
+        "Month",
+        options=P3_MONTHS,
+        index=(
+            P3_MONTHS.index("July")
+            if "July" in P3_MONTHS
+            else 0
+        ),
+        key="p3_month"
+    )
+
+
+p3_selected_start_year = int(
+    p3_selected_fy.split("-")[0]
+)
+
+
+# ------------------------------------------------------------
+# CALCULATE SELECTED DATE
+# ------------------------------------------------------------
+
+p3_month_number = (
+    P3_MONTH_NUMBER[
+        p3_selected_month
+    ]
+)
+
+if p3_month_number >= 4:
+
+    p3_calendar_year = (
+        p3_selected_start_year
     )
 
 else:
 
-    st.success(
-        f"CGA report retrieved for "
-        f"{selected_month} {selected_fy}."
-    )
-
-    st.caption(
-        "The data represent cumulative actuals "
-        "from April up to the selected month."
+    p3_calendar_year = (
+        p3_selected_start_year + 1
     )
 
 
-# -----------------------------
-# INDICATOR MATCHING
-# -----------------------------
+p3_selected_date = pd.Timestamp(
+    year=p3_calendar_year,
+    month=p3_month_number,
+    day=1
+)
 
-def cga_find_value(
-    dataframe,
-    keywords
+
+p3_selected_data = p3_data[
+    p3_data["Date"]
+    == p3_selected_date
+]
+
+
+# ------------------------------------------------------------
+# SERIES MAPPING
+# ------------------------------------------------------------
+
+P3_SERIES_MAP = {
+    "Revenue receipts": [
+        "revenue_receipts"
+    ],
+
+    "Total expenditure": [
+        "total_expenditure"
+    ],
+
+    "Fiscal deficit": [
+        "fiscal_deficit"
+    ],
+
+    "Capital expenditure": [
+        "capital_expenditure"
+    ],
+
+    "Revenue expenditure": [
+        "revenue_expenditure"
+    ],
+
+    "Revenue deficit": [
+        "revenue_deficit"
+    ],
+
+    "Interest payments": [
+        "interest_payments"
+    ],
+
+    "Primary deficit": [
+        "primary_deficit"
+    ],
+
+    "Net tax revenue": [
+        "tax_revenue",
+        "net_tax_revenue"
+    ],
+
+    "Non-tax revenue": [
+        "non_tax_revenue"
+    ]
+}
+
+
+# ------------------------------------------------------------
+# FIND SERIES COLUMN
+# ------------------------------------------------------------
+
+def p3_find_series(
+    possible_names
 ):
 
-    if dataframe.empty:
-        return None
+    for name in possible_names:
 
-    for _, row in dataframe.iterrows():
+        if name in p3_data.columns:
 
-        label = str(
-            row["Indicator"]
-        ).lower()
-
-        if any(
-            keyword in label
-            for keyword in keywords
-        ):
-
-            try:
-
-                return float(
-                    row[
-                        "Cumulative actual (₹ crore)"
-                    ]
-                )
-
-            except:
-
-                return None
+            return name
 
     return None
 
 
-# -----------------------------
-# METRIC CARDS
-# -----------------------------
+# ------------------------------------------------------------
+# CHART FUNCTION
+# ------------------------------------------------------------
 
-if not cga_df.empty:
+def p3_draw_chart(
+    title,
+    series_name,
+    subtitle
+):
 
-    cga_metrics = {
-        "Revenue receipts": [
-            "revenue receipts"
-        ],
-
-        "Total expenditure": [
-            "total expenditure"
-        ],
-
-        "Fiscal deficit": [
-            "fiscal deficit"
-        ],
-
-        "Capital expenditure": [
-            "capital expenditure"
-        ],
-
-        "Revenue deficit": [
-            "revenue deficit"
-        ],
-
-        "Interest payments": [
-            "interest payments"
-        ]
-    }
-
-    cga_col1, cga_col2, cga_col3 = (
-        st.columns(3)
+    st.markdown(
+        f"### {title}"
     )
 
-    cga_col4, cga_col5, cga_col6 = (
-        st.columns(3)
+    st.caption(
+        subtitle
     )
 
-    cga_cols = [
-        cga_col1,
-        cga_col2,
-        cga_col3,
-        cga_col4,
-        cga_col5,
-        cga_col6
-    ]
+    series_column = (
+        p3_find_series(
+            series_name
+        )
+    )
 
-    for index, (
-        metric,
-        keywords
-    ) in enumerate(
-        cga_metrics.items()
-    ):
+    if series_column is None:
 
-        value = cga_find_value(
-            cga_df,
-            keywords
+        st.warning(
+            "Series not found in the dataset."
         )
 
-        with cga_cols[index]:
+        return
 
-            if value is not None:
+    # For every financial year,
+    # select the same month
+    chart_df = p3_data[
+        p3_data["CalendarMonth"]
+        == p3_month_number
+    ].copy()
 
-                st.metric(
-                    metric,
-                    f"₹ {value:,.0f} crore"
+    chart_df = chart_df[
+        chart_df["FYStartYear"]
+        >= 2000
+    ]
+
+    chart_df = chart_df[
+        chart_df[series_column]
+        .notna()
+    ]
+
+    chart_df = chart_df.sort_values(
+        "FYStartYear"
+    )
+
+    if chart_df.empty:
+
+        st.warning(
+            "No historical observations "
+            "available for this month."
+        )
+
+        return
+
+    fig = go.Figure()
+
+    fig.add_trace(
+        go.Scatter(
+            x=chart_df[
+                "FYStartYear"
+            ],
+
+            y=chart_df[
+                series_column
+            ],
+
+            mode="lines",
+
+            line=dict(
+                color="#4A83D8",
+                width=2.5
+            ),
+
+            hovertemplate=(
+                "FY starting %{x}<br>"
+                "₹ crore: %{y:,.0f}"
+                "<extra></extra>"
+            )
+        )
+    )
+
+    # Selected FY marker
+    if (
+        not p3_selected_data.empty
+        and series_column
+        in p3_selected_data.columns
+    ):
+
+        selected_value = (
+            p3_selected_data[
+                series_column
+            ].iloc[0]
+        )
+
+        if pd.notna(
+            selected_value
+        ):
+
+            fig.add_trace(
+                go.Scatter(
+                    x=[
+                        p3_selected_start_year
+                    ],
+
+                    y=[
+                        selected_value
+                    ],
+
+                    mode="markers",
+
+                    marker=dict(
+                        color="#173F73",
+                        size=9
+                    ),
+
+                    name="Selected FY",
+
+                    hovertemplate=(
+                        "Selected FY<br>"
+                        "₹ crore: %{y:,.0f}"
+                        "<extra></extra>"
+                    )
                 )
+            )
 
-            else:
+    fig.update_layout(
+        height=270,
 
-                st.metric(
-                    metric,
-                    "Not found"
-                )
+        margin=dict(
+            l=45,
+            r=15,
+            t=15,
+            b=40
+        ),
+
+        plot_bgcolor="white",
+
+        paper_bgcolor="white",
+
+        showlegend=False,
+
+        font=dict(
+            family="Arial",
+            size=11,
+            color="#555555"
+        ),
+
+        xaxis=dict(
+            title=None,
+
+            showgrid=False,
+
+            tickmode="linear",
+
+            dtick=5,
+
+            tickformat="d",
+
+            range=[
+                2000,
+                2027
+            ]
+        ),
+
+        yaxis=dict(
+            title=None,
+
+            showgrid=True,
+
+            gridcolor="#D9D9D9",
+
+            zeroline=True,
+
+            zerolinecolor="#999999",
+
+            tickformat=","
+        )
+    )
+
+    st.plotly_chart(
+        fig,
+        use_container_width=True,
+        config={
+            "displayModeBar": False
+        }
+    )
+
+    # Selected financial year value
+    if (
+        not p3_selected_data.empty
+        and series_column
+        in p3_selected_data.columns
+    ):
+
+        selected_value = (
+            p3_selected_data[
+                series_column
+            ].iloc[0]
+        )
+
+        if pd.notna(
+            selected_value
+        ):
+
+            st.markdown(
+                f"**₹ {selected_value:,.0f} crore "
+                f"· {p3_selected_fy} · "
+                f"{p3_selected_month}**"
+            )
+
+        else:
+
+            st.warning(
+                "No published observation for "
+                "this FY/month combination."
+            )
+
+    else:
+
+        st.warning(
+            "No observation available for "
+            "the selected financial year/month."
+        )
+
+    st.caption(
+        "Source: RBI DBIE fiscal data compilation · "
+        "Measure of India · ₹ crore"
+    )
 
 
-# -----------------------------
-# RAW OFFICIAL DATA TABLE
-# -----------------------------
+# ------------------------------------------------------------
+# CHART LAYOUT
+# ------------------------------------------------------------
+
+p3_col1, p3_col2 = st.columns(
+    2,
+    gap="large"
+)
+
+
+# REVENUE RECEIPTS
+with p3_col1:
+
+    p3_draw_chart(
+        title="Revenue receipts",
+        series_name=(
+            P3_SERIES_MAP[
+                "Revenue receipts"
+            ]
+        ),
+        subtitle=(
+            "₹ crore · cumulative from April"
+        )
+    )
+
+
+# TOTAL EXPENDITURE
+with p3_col2:
+
+    p3_draw_chart(
+        title="Total expenditure",
+        series_name=(
+            P3_SERIES_MAP[
+                "Total expenditure"
+            ]
+        ),
+        subtitle=(
+            "₹ crore · cumulative from April"
+        )
+    )
+
+
+# FISCAL DEFICIT
+with p3_col1:
+
+    p3_draw_chart(
+        title="Fiscal deficit",
+        series_name=(
+            P3_SERIES_MAP[
+                "Fiscal deficit"
+            ]
+        ),
+        subtitle=(
+            "₹ crore · cumulative from April"
+        )
+    )
+
+
+# CAPITAL EXPENDITURE
+with p3_col2:
+
+    p3_draw_chart(
+        title="Capital expenditure",
+        series_name=(
+            P3_SERIES_MAP[
+                "Capital expenditure"
+            ]
+        ),
+        subtitle=(
+            "₹ crore · cumulative from April"
+        )
+    )
+
+
+# ------------------------------------------------------------
+# ADDITIONAL FISCAL INDICATORS
+# ------------------------------------------------------------
 
 st.markdown("---")
 
 st.markdown(
-    "### Retrieved CGA data"
+    "### Additional fiscal indicators"
 )
 
-if not cga_df.empty:
+p3_col1, p3_col2 = st.columns(
+    2,
+    gap="large"
+)
 
-    st.dataframe(
-        cga_df,
-        use_container_width=True,
-        hide_index=True
+
+with p3_col1:
+
+    p3_draw_chart(
+        title="Revenue expenditure",
+        series_name=(
+            P3_SERIES_MAP[
+                "Revenue expenditure"
+            ]
+        ),
+        subtitle=(
+            "₹ crore · cumulative from April"
+        )
     )
 
-    st.download_button(
-        "📥 Download CGA data",
-        data=cga_df.to_csv(
-            index=False
+
+with p3_col2:
+
+    p3_draw_chart(
+        title="Interest payments",
+        series_name=(
+            P3_SERIES_MAP[
+                "Interest payments"
+            ]
         ),
-        file_name=(
-            f"India_CGA_{selected_fy}_"
-            f"{selected_month}.csv"
-        ),
-        mime="text/csv",
-        key="p3_download"
+        subtitle=(
+            "₹ crore · cumulative from April"
+        )
     )
+
+
+with p3_col1:
+
+    p3_draw_chart(
+        title="Revenue deficit",
+        series_name=(
+            P3_SERIES_MAP[
+                "Revenue deficit"
+            ]
+        ),
+        subtitle=(
+            "₹ crore · cumulative from April"
+        )
+    )
+
+
+with p3_col2:
+
+    p3_draw_chart(
+        title="Primary deficit",
+        series_name=(
+            P3_SERIES_MAP[
+                "Primary deficit"
+            ]
+        ),
+        subtitle=(
+            "₹ crore · cumulative from April"
+        )
+    )
+
+
+# ------------------------------------------------------------
+# SELECTED PERIOD DATA TABLE
+# ------------------------------------------------------------
+
+st.markdown("---")
+
+st.markdown(
+    "### Selected period — data table"
+)
+
+if not p3_selected_data.empty:
+
+    p3_table_rows = []
+
+    for indicator, names in (
+        P3_SERIES_MAP.items()
+    ):
+
+        column_name = (
+            p3_find_series(
+                names
+            )
+        )
+
+        if column_name is None:
+
+            continue
+
+        value = (
+            p3_selected_data[
+                column_name
+            ].iloc[0]
+        )
+
+        if pd.notna(
+            value
+        ):
+
+            p3_table_rows.append(
+                {
+                    "Indicator": indicator,
+                    "Value (₹ crore)": value
+                }
+            )
+
+    if p3_table_rows:
+
+        p3_table = pd.DataFrame(
+            p3_table_rows
+        )
+
+        st.dataframe(
+            p3_table,
+            use_container_width=True,
+            hide_index=True
+        )
+
+        st.download_button(
+            "📥 Download selected fiscal data",
+
+            data=p3_table.to_csv(
+                index=False
+            ),
+
+            file_name=(
+                "India_Public_Finances_"
+                + p3_selected_fy
+                + "_"
+                + p3_selected_month
+                + ".csv"
+            ),
+
+            mime="text/csv",
+
+            key="p3_download"
+        )
 
 else:
 
     st.info(
-        "No data table is available because "
-        "the report could not be retrieved."
+        "The selected FY/month has no published observation."
     )
 
 
-# -----------------------------
-# SOURCE / VALIDATION
-# -----------------------------
+# ------------------------------------------------------------
+# HISTORICAL DATA TABLE
+# ------------------------------------------------------------
 
 st.markdown("---")
 
 st.markdown(
-    "### Source and methodology"
+    "### Historical fiscal data"
 )
+
+p3_historical_rows = []
+
+for index, row in p3_data.iterrows():
+
+    if (
+        row["CalendarMonth"]
+        != p3_month_number
+    ):
+
+        continue
+
+    historical_record = {
+        "Financial year": row[
+            "FinancialYear"
+        ],
+
+        "Month": p3_selected_month
+    }
+
+    for indicator, names in (
+        P3_SERIES_MAP.items()
+    ):
+
+        column_name = (
+            p3_find_series(
+                names
+            )
+        )
+
+        if (
+            column_name is not None
+            and pd.notna(
+                row[column_name]
+            )
+        ):
+
+            historical_record[
+                indicator
+            ] = row[
+                column_name
+            ]
+
+    p3_historical_rows.append(
+        historical_record
+    )
+
+
+if p3_historical_rows:
+
+    p3_historical_table = (
+        pd.DataFrame(
+            p3_historical_rows
+        )
+    )
+
+    st.dataframe(
+        p3_historical_table.sort_values(
+            "Financial year",
+            ascending=False
+        ),
+
+        use_container_width=True,
+
+        hide_index=True
+    )
+
+    st.download_button(
+        "📥 Download historical fiscal data",
+
+        data=(
+            p3_historical_table
+            .to_csv(
+                index=False
+            )
+        ),
+
+        file_name=(
+            "India_Public_Finances_"
+            + p3_selected_month
+            + "_Historical.csv"
+        ),
+
+        mime="text/csv",
+
+        key="p3_historical_download"
+    )
+
+
+# ------------------------------------------------------------
+# SOURCE / METHODOLOGY
+# ------------------------------------------------------------
+
+st.markdown("---")
+
+st.markdown(
+    "### Data source and methodology"
+)
+
+st.markdown("""
+**Primary underlying source:** Reserve Bank of India,
+Database on Indian Economy (DBIE), Union Government
+Accounts at a Glance, sourced from CGA releases.
+
+**Data access source:** Measure of India — a compilation
+of RBI DBIE fiscal data in a downloadable JSON format.
+
+**Coverage:** Historical monthly observations beginning
+in 2000, subject to missing observations in the source.
+
+**Units:** ₹ crore.
+
+**Frequency:** Monthly.
+
+**Transformation:** Fiscal figures are cumulative from
+April to the selected month of each financial year.
+The charts compare the same month across financial years.
+
+**Interpretation:** These are cumulative figures—not
+monthly standalone flows. For example, selecting July
+shows April through July cumulative figures.
+
+**Data quality:** Some historical months are marked
+missing by the compiler where source figures were
+repeated or failed reconciliation checks. Missing
+observations are not converted to zero.
+""")
 
 st.markdown(
     f"""
-**Source:** Controller General of Accounts, Ministry of Finance
+**Data compilation source:** [Measure of India]({P3_SOURCE_PAGE})
 
-**Financial year:** {selected_fy}
+**Underlying official source:** [Reserve Bank of India]({P3_OFFICIAL_RBI})
 
-**Selected month:** {selected_month}
+**Dataset vintage:** {p3_vintage}
 
-**Frequency:** Monthly cumulative accounts
-
-**Unit:** ₹ crore
-
-**Interpretation:** Values are cumulative from
-April to the selected month, not standalone monthly flows.
-
-[Open the CGA source report]({cga_url})
-
-[Open CGA Monthly Accounts Dashboard](https://cga.gov.in/MonthDashboardReport/Published/list.aspx)
+**Latest available period in dataset:** {p3_latest_period}
 """
 )
 
 st.caption(
-    "CGA monthly accounts are provisional and may be revised."
+    "India Economic Dashboard · Part 3 · "
+    "Public finances and fiscal position"
 )
