@@ -2,13 +2,13 @@
 import streamlit as st
 import pandas as pd
 import requests
-import plotly.express as px
+import plotly.graph_objects as go
 from datetime import datetime
 
-# ============================================================
-# INDIA ECONOMIC DASHBOARD
-# PART 1: GROWTH AND INFLATION
-# ============================================================
+# =========================================================
+# INDIA ECONOMIC DASHBOARD - PART 1
+# GROWTH AND INFLATION
+# =========================================================
 
 st.set_page_config(
     page_title="India Economic Dashboard",
@@ -16,94 +16,110 @@ st.set_page_config(
     layout="wide"
 )
 
-# -------------------- STYLE --------------------
+# -------------------- DESIGN --------------------
+
 st.markdown("""
 <style>
     .block-container {
-        padding-top: 2rem;
-        padding-bottom: 2rem;
+        padding-top: 1.5rem;
+        padding-bottom: 1rem;
+        padding-left: 3.5rem;
+        padding-right: 3.5rem;
     }
 
     h1 {
         color: #174A7E !important;
-        font-size: 36px !important;
+        font-size: 32px !important;
+        font-weight: 700 !important;
+        margin-bottom: 1.2rem !important;
     }
 
-    h2, h3 {
+    h3 {
+        font-size: 19px !important;
         color: #1F2937 !important;
+        margin-bottom: 0.2rem !important;
+    }
+
+    div[data-testid="stPlotlyChart"] {
+        margin-top: -10px;
+        margin-bottom: -10px;
     }
 
     .latest-value {
         color: #174A7E;
-        font-weight: 700;
-        font-size: 14px;
+        font-size: 13px;
+        font-weight: bold;
+        text-align: right;
     }
 
-    .source {
-        color: #52677D;
-        font-size: 12px;
+    .source-text {
+        color: #53677D;
+        font-size: 11px;
+    }
+
+    .section-divider {
+        border-top: 1px solid #D9D9D9;
+        margin-top: 15px;
+        margin-bottom: 20px;
     }
 </style>
 """, unsafe_allow_html=True)
 
 
-# ============================================================
-# DASHBOARD SETTINGS
-# ============================================================
+# =========================================================
+# SETTINGS
+# =========================================================
 
 COUNTRY_CODE = "IND"
-START_YEAR = 2000
-END_YEAR = 2026
+
+MIN_YEAR = 2000
+MAX_YEAR = 2026
 
 WORLD_BANK_API = "https://api.worldbank.org/v2"
 
 
-# ============================================================
-# INDIA ECONOMIC INDICATORS - PART 1
-# ============================================================
+# =========================================================
+# INDICATORS
+# =========================================================
 
 INDICATORS = {
     "GDP Growth": {
         "code": "NY.GDP.MKTP.KD.ZG",
         "title": "Real GDP growth",
-        "unit": "Year over year, %",
-        "frequency": "Annual",
-        "source": "World Bank – World Development Indicators",
+        "subtitle": "Year over year, %",
+        "source": "World Bank · WDI",
         "color": "#4A83D8"
     },
 
     "Inflation": {
         "code": "FP.CPI.TOTL.ZG",
         "title": "Headline inflation",
-        "unit": "Year over year, %",
-        "frequency": "Annual",
-        "source": "World Bank – World Development Indicators",
+        "subtitle": "Year over year, %",
+        "source": "World Bank · WDI",
         "color": "#4A83D8"
     },
 
     "Industry Growth": {
         "code": "NV.IND.TOTL.KD.ZG",
         "title": "Industrial value-added growth",
-        "unit": "Year over year, %",
-        "frequency": "Annual",
-        "source": "World Bank – World Development Indicators",
+        "subtitle": "Year over year, %",
+        "source": "World Bank · WDI",
         "color": "#4A83D8"
     },
 
     "Manufacturing Growth": {
         "code": "NV.IND.MANF.KD.ZG",
         "title": "Manufacturing value-added growth",
-        "unit": "Year over year, %",
-        "frequency": "Annual",
-        "source": "World Bank – World Development Indicators",
+        "subtitle": "Year over year, %",
+        "source": "World Bank · WDI",
         "color": "#4A83D8"
     }
 }
 
 
-# ============================================================
-# FETCH DATA FROM WORLD BANK
-# ============================================================
+# =========================================================
+# DATA FETCHING
+# =========================================================
 
 @st.cache_data(ttl=86400)
 def fetch_indicator(indicator_code):
@@ -115,7 +131,7 @@ def fetch_indicator(indicator_code):
 
     params = {
         "format": "json",
-        "date": f"{START_YEAR}:{END_YEAR}",
+        "date": f"{MIN_YEAR}:{MAX_YEAR}",
         "per_page": 1000
     }
 
@@ -130,13 +146,13 @@ def fetch_indicator(indicator_code):
     result = response.json()
 
     if len(result) < 2 or result[1] is None:
-        return pd.DataFrame(columns=["Year", "Value"])
+        raise ValueError("No data returned by the World Bank API")
 
     records = []
 
     for item in result[1]:
 
-        if item["value"] is not None:
+        if item.get("value") is not None:
 
             records.append({
                 "Year": int(item["date"]),
@@ -151,297 +167,342 @@ def fetch_indicator(indicator_code):
     return df
 
 
-# ============================================================
-# LOAD INDIA DATA
-# ============================================================
-
 @st.cache_data(ttl=86400)
 def load_all_data():
 
-    all_data = {}
+    results = {}
+    errors = {}
 
     for name, info in INDICATORS.items():
 
         try:
-            all_data[name] = fetch_indicator(info["code"])
 
-        except Exception as e:
-            all_data[name] = pd.DataFrame(
+            results[name] = fetch_indicator(info["code"])
+
+        except Exception as error:
+
+            results[name] = pd.DataFrame(
                 columns=["Year", "Value"]
             )
 
-    return all_data
+            errors[name] = str(error)
+
+    return results, errors
 
 
-# ============================================================
+# =========================================================
 # HEADER
-# ============================================================
+# =========================================================
 
-st.title("🇮🇳 India · Growth and inflation")
-
-st.markdown("""
-Monitoring India's economic growth, inflation and industrial performance
-through historical economic data.
-""")
-
-st.markdown("---")
+st.title("India · Growth and inflation")
 
 
-# ============================================================
-# REFRESH CONTROLS
-# ============================================================
+# =========================================================
+# YEAR DROPDOWNS
+# =========================================================
 
-col1, col2, col3 = st.columns([1, 1, 2])
+year_options = list(range(MIN_YEAR, MAX_YEAR + 1))
 
-with col1:
+col_start, col_end, col_refresh = st.columns([1, 1, 1.3])
 
-    if st.button("🔄 Refresh data now"):
+with col_start:
 
-        st.cache_data.clear()
-
-        st.rerun()
-
-with col2:
-
-    st.write(f"**Historical period:** {START_YEAR}–{END_YEAR}")
-
-with col3:
-
-    st.write(
-        "**Data source:** World Bank – World Development Indicators"
+    start_year = st.selectbox(
+        "Start year",
+        year_options,
+        index=0
     )
 
+with col_end:
 
-# ============================================================
-# REFRESH TIMESTAMP
-# ============================================================
+    end_year = st.selectbox(
+        "End year",
+        year_options,
+        index=len(year_options) - 1
+    )
+
+with col_refresh:
+
+    st.write("")
+    st.write("")
+
+    refresh_clicked = st.button(
+        "🔄 Refresh data",
+        use_container_width=True
+    )
+
+if start_year > end_year:
+
+    st.error("Start year cannot be greater than end year.")
+
+    st.stop()
+
+
+# =========================================================
+# REFRESH
+# =========================================================
+
+if refresh_clicked:
+
+    st.cache_data.clear()
+
+    st.rerun()
+
+
+# =========================================================
+# DATA STATUS
+# =========================================================
 
 refresh_time = datetime.now().strftime(
-    "%d %b %Y, %H:%M:%S"
+    "%d %b %Y · %H:%M:%S"
 )
 
 st.caption(
-    f"Dashboard session loaded: {refresh_time}"
+    f"Selected period: {start_year}–{end_year}  |  "
+    f"Dashboard refresh: {refresh_time}  |  "
+    f"Source: World Bank · World Development Indicators"
 )
 
-st.caption(
-    "The dashboard refresh time is separate from the latest "
-    "observation date published for each indicator."
+st.markdown(
+    '<div class="section-divider"></div>',
+    unsafe_allow_html=True
 )
 
-st.markdown("---")
 
-
-# ============================================================
+# =========================================================
 # LOAD DATA
-# ============================================================
+# =========================================================
 
-with st.spinner("Retrieving India's historical economic data..."):
+with st.spinner("Loading India's historical economic data..."):
 
-    data = load_all_data()
+    data, errors = load_all_data()
 
 
-# ============================================================
+# =========================================================
 # CHART FUNCTION
-# ============================================================
+# =========================================================
 
-def display_chart(indicator_name):
+def draw_chart(indicator_name):
 
     info = INDICATORS[indicator_name]
 
     df = data[indicator_name].copy()
 
-    st.subheader(info["title"])
+    # Apply selected year range
+    df = df[
+        (df["Year"] >= start_year) &
+        (df["Year"] <= end_year)
+    ]
 
-    st.caption(
-        f"{info['unit']} | Frequency: {info['frequency']}"
+    st.markdown(
+        f"### {info['title']}"
     )
+
+    st.caption(info["subtitle"])
 
     if df.empty:
 
-        st.error(
-            "Data could not be retrieved. "
-            "Please try refreshing the dashboard."
-        )
+        if indicator_name in errors:
+
+            st.error(
+                f"Data retrieval failed: {errors[indicator_name]}"
+            )
+
+        else:
+
+            st.warning(
+                f"No observations available between "
+                f"{start_year} and {end_year}."
+            )
 
         return
 
-    # Latest observation
-    latest = df.iloc[-1]
+    # Create compact chart
+    fig = go.Figure()
 
-    latest_year = int(latest["Year"])
-
-    latest_value = latest["Value"]
-
-    # Create chart
-    fig = px.line(
-        df,
-        x="Year",
-        y="Value"
-    )
-
-    fig.update_traces(
-        line=dict(
-            color=info["color"],
-            width=2.5
+    fig.add_trace(
+        go.Scatter(
+            x=df["Year"],
+            y=df["Value"],
+            mode="lines",
+            line=dict(
+                color=info["color"],
+                width=2
+            ),
+            hovertemplate=(
+                "Year: %{x}<br>"
+                "Value: %{y:.2f}%"
+                "<extra></extra>"
+            )
         )
     )
 
     fig.update_layout(
-        height=320,
+        height=235,
         margin=dict(
-            l=5,
-            r=5,
-            t=10,
-            b=10
+            l=35,
+            r=10,
+            t=5,
+            b=25
         ),
-        xaxis_title="",
-        yaxis_title="",
         plot_bgcolor="white",
         paper_bgcolor="white",
         showlegend=False,
-        hovermode="x unified",
+        hovermode="x",
+        font=dict(
+            family="Arial",
+            size=11,
+            color="#555555"
+        ),
         xaxis=dict(
+            title=None,
             showgrid=False,
-            tickmode="linear",
-            dtick=5
+            tickmode="auto",
+            nticks=6,
+            tickfont=dict(size=10),
+            linecolor="#CCCCCC"
         ),
         yaxis=dict(
+            title=None,
             showgrid=True,
             gridcolor="#D9D9D9",
             zeroline=True,
-            zerolinecolor="#999999"
+            zerolinecolor="#AAAAAA",
+            tickfont=dict(size=10)
         )
     )
 
     st.plotly_chart(
         fig,
-        use_container_width=True
+        use_container_width=True,
+        config={
+            "displayModeBar": False
+        }
     )
 
-    # Latest value
+    # Latest observation in the selected range
+    latest = df.iloc[-1]
+
     st.markdown(
         f"""
         <div class="latest-value">
-            {latest_value:.2f}% · {latest_year}
+            {latest['Value']:.1f} · {int(latest['Year'])}
         </div>
         """,
         unsafe_allow_html=True
     )
 
-    # Source
     st.caption(
         f"Source: {info['source']} | "
         f"Indicator: {info['code']}"
     )
 
 
-# ============================================================
-# INDIA DASHBOARD - 2 x 2 CHART LAYOUT
-# ============================================================
+# =========================================================
+# DASHBOARD LAYOUT
+# 2 x 2 COMPACT FORMAT
+# =========================================================
 
-# Row 1
-col1, col2 = st.columns(2)
+col1, col2 = st.columns(2, gap="medium")
 
 with col1:
-    display_chart("GDP Growth")
+    draw_chart("GDP Growth")
 
 with col2:
-    display_chart("Inflation")
+    draw_chart("Inflation")
 
 
-# Row 2
-col3, col4 = st.columns(2)
+col3, col4 = st.columns(2, gap="medium")
 
 with col3:
-    display_chart("Industry Growth")
+    draw_chart("Industry Growth")
 
 with col4:
-    display_chart("Manufacturing Growth")
+    draw_chart("Manufacturing Growth")
 
 
-# ============================================================
-# HISTORICAL DATA
-# ============================================================
+# =========================================================
+# HISTORICAL DATA TABLE
+# =========================================================
 
-st.markdown("---")
-
-st.header("Historical data")
-
-selected_indicator = st.selectbox(
-    "Choose an indicator",
-    list(INDICATORS.keys())
+st.markdown(
+    '<div class="section-divider"></div>',
+    unsafe_allow_html=True
 )
 
-selected_df = data[selected_indicator].copy()
+st.markdown("### Historical data")
 
-if not selected_df.empty:
+selected_indicator = st.selectbox(
+    "Select indicator",
+    list(INDICATORS.keys()),
+    key="historical_indicator"
+)
 
-    selected_df["Year"] = selected_df["Year"].astype(int)
+historical_df = data[selected_indicator].copy()
 
-    selected_df = selected_df.sort_values(
-        "Year",
-        ascending=False
-    )
+historical_df = historical_df[
+    (historical_df["Year"] >= start_year) &
+    (historical_df["Year"] <= end_year)
+]
+
+historical_df = historical_df.sort_values(
+    "Year",
+    ascending=False
+)
+
+if not historical_df.empty:
 
     st.dataframe(
-        selected_df,
+        historical_df,
         use_container_width=True,
-        hide_index=True
+        hide_index=True,
+        height=250
     )
 
-    csv_file = selected_df.to_csv(
-        index=False
-    ).encode("utf-8")
-
     st.download_button(
-        "Download historical data as CSV",
-        data=csv_file,
-        file_name=f"India_{selected_indicator.replace(' ', '_')}.csv",
+        "Download historical data",
+        data=historical_df.to_csv(index=False),
+        file_name=f"India_{selected_indicator}.csv",
         mime="text/csv"
     )
 
 
-# ============================================================
-# SOURCES & METHODOLOGY
-# ============================================================
+# =========================================================
+# SOURCES
+# =========================================================
 
-st.markdown("---")
+st.markdown(
+    '<div class="section-divider"></div>',
+    unsafe_allow_html=True
+)
 
-st.header("Sources and methodology")
+st.markdown("### Sources and methodology")
 
-st.markdown("""
-**Country:** India
+st.caption("""
+Country: India | Historical period: 2000–2026, subject to data availability.
 
-**Historical period:** 2000–2026, subject to availability.
+GDP growth: Annual real GDP growth rate.
 
-**Source:** World Bank – World Development Indicators.
+Inflation: Annual consumer price inflation.
 
-**GDP growth:** Annual percentage growth in real GDP.
+Industry growth: Annual growth in industry value added, including construction.
 
-**Headline inflation:** Annual percentage change in consumer prices.
+Manufacturing growth: Annual growth in manufacturing value added.
 
-**Industrial growth:** Annual growth in industry value added.
-
-**Manufacturing growth:** Annual growth in manufacturing value added.
-
-Data are retrieved from the World Bank API. The dashboard displays
-actual published observations and does not create artificial data
-for missing years.
+Source: World Bank World Development Indicators. Data are retrieved
+through the official World Bank API. No missing observations are
+interpolated or artificially generated.
 """)
 
-st.markdown("### Official data links")
-
 st.markdown("""
-- [India GDP Growth – World Bank](https://data.worldbank.org/indicator/NY.GDP.MKTP.KD.ZG?locations=IN)
-- [India Inflation – World Bank](https://data.worldbank.org/indicator/FP.CPI.TOTL.ZG?locations=IN)
-- [India Industry Growth – World Bank](https://data.worldbank.org/indicator/NV.IND.TOTL.KD.ZG?locations=IN)
-- [India Manufacturing Growth – World Bank](https://data.worldbank.org/indicator/NV.IND.MANF.KD.ZG?locations=IN)
-- [World Bank API documentation](https://datahelpdesk.worldbank.org/knowledgebase/articles/898599-indicator-api-queries)
-""")
+**Official indicator links**
 
-st.markdown("---")
+- [GDP Growth](https://data.worldbank.org/indicator/NY.GDP.MKTP.KD.ZG?locations=IN)
+- [Inflation](https://data.worldbank.org/indicator/FP.CPI.TOTL.ZG?locations=IN)
+- [Industry Growth](https://data.worldbank.org/indicator/NV.IND.TOTL.KD.ZG?locations=IN)
+- [Manufacturing Growth](https://data.worldbank.org/indicator/NV.IND.MANF.KD.ZG?locations=IN)
+""")
 
 st.caption(
-    "India Economic Dashboard | International Finance Assignment"
+    "India Economic Dashboard · International Finance Project"
 )
