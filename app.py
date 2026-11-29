@@ -600,3 +600,465 @@ st.markdown("---")
 st.caption(
     "India Economic Dashboard · International Finance Project"
 )
+
+# =========================================================
+# PART 2 - INDIA
+# INTEREST RATES AND PUBLIC FINANCES
+# =========================================================
+
+st.markdown("---")
+
+st.title("India · Interest rates and public finances")
+
+
+# =========================================================
+# PART 2 INDICATORS
+# =========================================================
+
+PART2_INDICATORS = {
+
+    "Lending Interest Rate": {
+        "code": "FR.INR.LEND",
+        "title": "Lending interest rate",
+        "subtitle": "Percent · Annual",
+        "source": "World Bank · World Development Indicators",
+        "color": "#4A83D8"
+    },
+
+    "Government Debt": {
+        "code": "GC.DOD.TOTL.GD.ZS",
+        "title": "Central government debt",
+        "subtitle": "Percent of GDP",
+        "source": "World Bank · World Development Indicators",
+        "color": "#4A83D8"
+    },
+
+    "Fiscal Balance": {
+        "code": "GC.NLD.TOTL.GD.ZS",
+        "title": "Government fiscal balance",
+        "subtitle": "Percent of GDP · Positive = surplus, negative = deficit",
+        "source": "World Bank · World Development Indicators",
+        "color": "#4A83D8"
+    },
+
+    "Domestic Credit Growth": {
+        "code": "FM.AST.DOMO.ZG.M3",
+        "title": "Domestic credit growth",
+        "subtitle": "Annual growth, %",
+        "source": "World Bank · World Development Indicators",
+        "color": "#4A83D8"
+    }
+}
+
+
+# =========================================================
+# PART 2 DATA FETCHING
+# =========================================================
+
+@st.cache_data(ttl=86400)
+def fetch_part2_indicator(indicator_code):
+
+    url = (
+        f"https://api.worldbank.org/v2/country/IND/indicator/"
+        f"{indicator_code}"
+    )
+
+    params = {
+        "format": "json",
+        "date": "2000:2026",
+        "per_page": 1000
+    }
+
+    response = requests.get(
+        url,
+        params=params,
+        timeout=30
+    )
+
+    response.raise_for_status()
+
+    result = response.json()
+
+    if len(result) < 2 or result[1] is None:
+
+        raise ValueError(
+            "World Bank returned no data for this indicator."
+        )
+
+    records = []
+
+    for item in result[1]:
+
+        if item.get("value") is not None:
+
+            records.append({
+                "Year": int(item["date"]),
+                "Value": float(item["value"])
+            })
+
+    df = pd.DataFrame(records)
+
+    if not df.empty:
+
+        df = df.sort_values("Year")
+
+    return df
+
+
+@st.cache_data(ttl=86400)
+def load_part2_data():
+
+    results = {}
+    errors = {}
+
+    for name, info in PART2_INDICATORS.items():
+
+        try:
+
+            results[name] = fetch_part2_indicator(
+                info["code"]
+            )
+
+        except Exception as error:
+
+            results[name] = pd.DataFrame(
+                columns=["Year", "Value"]
+            )
+
+            errors[name] = str(error)
+
+    return results, errors
+
+
+# =========================================================
+# LOAD PART 2 DATA
+# =========================================================
+
+with st.spinner("Loading interest rates and public finance data..."):
+
+    part2_data, part2_errors = load_part2_data()
+
+
+# =========================================================
+# PART 2 CHART FUNCTION
+# =========================================================
+
+def draw_part2_chart(indicator_name):
+
+    info = PART2_INDICATORS[indicator_name]
+
+    df = part2_data[indicator_name].copy()
+
+    # Use the year dropdowns from Part 1
+    df = df[
+        (df["Year"] >= start_year) &
+        (df["Year"] <= end_year)
+    ]
+
+    st.markdown(
+        f"### {info['title']}"
+    )
+
+    st.caption(
+        info["subtitle"]
+    )
+
+    # Error handling
+    if df.empty:
+
+        if indicator_name in part2_errors:
+
+            st.error(
+                f"Data retrieval failed: "
+                f"{part2_errors[indicator_name]}"
+            )
+
+        else:
+
+            st.warning(
+                f"No observations available for "
+                f"{start_year}–{end_year}."
+            )
+
+        return
+
+
+    # =====================================================
+    # X-AXIS
+    # =====================================================
+
+    tickvals = list(
+        range(start_year, end_year + 1, 5)
+    )
+
+    if end_year not in tickvals:
+
+        tickvals.append(end_year)
+
+    if start_year <= 2025 <= end_year:
+
+        tickvals.append(2025)
+
+    if start_year <= 2026 <= end_year:
+
+        tickvals.append(2026)
+
+    tickvals = sorted(set(tickvals))
+
+
+    # =====================================================
+    # CREATE FIGURE
+    # =====================================================
+
+    fig = go.Figure()
+
+    fig.add_trace(
+        go.Scatter(
+            x=df["Year"],
+            y=df["Value"],
+            mode="lines",
+            line=dict(
+                color=info["color"],
+                width=2
+            ),
+            hovertemplate=(
+                "Year: %{x}<br>"
+                "Value: %{y:.2f}"
+                "<extra></extra>"
+            )
+        )
+    )
+
+
+    # =====================================================
+    # FORMAT
+    # =====================================================
+
+    fig.update_layout(
+
+        height=235,
+
+        margin=dict(
+            l=35,
+            r=10,
+            t=5,
+            b=25
+        ),
+
+        plot_bgcolor="white",
+        paper_bgcolor="white",
+
+        showlegend=False,
+        hovermode="x",
+
+        font=dict(
+            family="Arial",
+            size=11,
+            color="#555555"
+        ),
+
+        xaxis=dict(
+
+            title=None,
+
+            showgrid=False,
+
+            tickmode="array",
+
+            tickvals=tickvals,
+
+            ticktext=[
+                str(year) for year in tickvals
+            ],
+
+            tickfont=dict(size=10),
+
+            linecolor="#CCCCCC",
+
+            range=[
+                start_year,
+                end_year
+            ]
+        ),
+
+        yaxis=dict(
+
+            title=None,
+
+            showgrid=True,
+
+            gridcolor="#D9D9D9",
+
+            zeroline=True,
+
+            zerolinecolor="#AAAAAA",
+
+            tickfont=dict(size=10)
+        )
+    )
+
+
+    # =====================================================
+    # DISPLAY
+    # =====================================================
+
+    st.plotly_chart(
+        fig,
+        use_container_width=True,
+        config={
+            "displayModeBar": False
+        }
+    )
+
+
+    # =====================================================
+    # LATEST OBSERVATION
+    # =====================================================
+
+    latest = df.iloc[-1]
+
+    st.markdown(
+        f"""
+        <div class="latest-value">
+            {latest['Value']:.2f} · {int(latest['Year'])}
+        </div>
+        """,
+        unsafe_allow_html=True
+    )
+
+
+    # =====================================================
+    # SOURCE
+    # =====================================================
+
+    st.caption(
+        f"Source: {info['source']} | "
+        f"Indicator: {info['code']}"
+    )
+
+
+# =========================================================
+# PART 2 - 2 x 2 DASHBOARD
+# =========================================================
+
+part2_col1, part2_col2 = st.columns(2, gap="medium")
+
+with part2_col1:
+
+    draw_part2_chart("Lending Interest Rate")
+
+with part2_col2:
+
+    draw_part2_chart("Government Debt")
+
+
+part2_col3, part2_col4 = st.columns(2, gap="medium")
+
+with part2_col3:
+
+    draw_part2_chart("Fiscal Balance")
+
+with part2_col4:
+
+    draw_part2_chart("Domestic Credit Growth")
+
+
+# =========================================================
+# PART 2 HISTORICAL DATA
+# =========================================================
+
+st.markdown("---")
+
+st.markdown("### Part 2 · Historical data")
+
+part2_selected_indicator = st.selectbox(
+    "Select Part 2 indicator",
+    list(PART2_INDICATORS.keys()),
+    key="part2_historical_indicator"
+)
+
+part2_historical_df = part2_data[
+    part2_selected_indicator
+].copy()
+
+part2_historical_df = part2_historical_df[
+    (part2_historical_df["Year"] >= start_year) &
+    (part2_historical_df["Year"] <= end_year)
+]
+
+part2_historical_df = part2_historical_df.sort_values(
+    "Year",
+    ascending=False
+)
+
+if not part2_historical_df.empty:
+
+    st.dataframe(
+        part2_historical_df,
+        use_container_width=True,
+        hide_index=True,
+        height=250
+    )
+
+    st.download_button(
+        "Download Part 2 historical data",
+        data=part2_historical_df.to_csv(index=False),
+        file_name=(
+            f"India_{part2_selected_indicator}.csv"
+        ),
+        mime="text/csv",
+        key="part2_download"
+    )
+
+else:
+
+    st.info(
+        "No observations available for this selected period."
+    )
+
+
+# =========================================================
+# PART 2 SOURCES AND METHODOLOGY
+# =========================================================
+
+st.markdown("---")
+
+st.markdown("### Part 2 · Sources and methodology")
+
+st.markdown("""
+**Lending interest rate**
+
+Annual bank lending interest rate. This is the average
+lending rate and should not be confused with the RBI's
+policy repo rate.
+
+**Central government debt**
+
+Central government debt as a percentage of GDP.
+This is a debt stock measure, not the annual fiscal deficit.
+
+**Government fiscal balance**
+
+Net lending/borrowing as a percentage of GDP.
+Negative values indicate government borrowing/deficit;
+positive values indicate lending/surplus.
+
+**Domestic credit growth**
+
+Annual growth in claims on the domestic economy.
+This reflects credit conditions in the broader economy.
+""")
+
+st.markdown("""
+**Official data sources**
+
+- [World Bank – Lending interest rate](https://data.worldbank.org/indicator/FR.INR.LEND?locations=IN)
+- [World Bank – Central government debt](https://data.worldbank.org/indicator/GC.DOD.TOTL.GD.ZS?locations=IN)
+- [World Bank – Government fiscal balance](https://data.worldbank.org/indicator/GC.NLD.TOTL.GD.ZS?locations=IN)
+- [World Bank – Domestic credit growth](https://data.worldbank.org/indicator/FM.AST.DOMO.ZG.M3?locations=IN)
+- [RBI Database on Indian Economy (DBIE)](https://data.rbi.org.in/DBIE/)
+""")
+
+st.caption(
+    "Part 2 · India Economic Dashboard · International Finance Project"
+)
